@@ -571,7 +571,14 @@ html.m-gallery-html body { background: #ebebeb; }
 .m-big-stepper { display: flex; align-items: center; gap: 10px; padding: 6px; border-radius: 22px; background: var(--m-field); }
 .m-big-stepper button { display: grid; place-items: center; width: 52px; height: 52px; border-radius: 16px; background: var(--m-surface-3); }
 .m-big-stepper b { flex: 1; font-size: 26px; font-weight: 700; letter-spacing: -.6px; text-align: center; }
-.m-quick { display: flex; gap: 8px; }
+.m-big-stepper-input { flex: 1; min-width: 0; display: flex; align-items: baseline; justify-content: center; gap: 6px; font-size: 26px; font-weight: 700; letter-spacing: -.6px; }
+.m-big-stepper-input > span:last-child { color: var(--m-muted); }
+.m-autosize { display: inline-grid; min-width: 1ch; max-width: 100%; }
+.m-autosize::after { content: attr(data-value); visibility: hidden; white-space: pre; grid-area: 1 / 1; }
+.m-big-stepper:focus-within { box-shadow: inset 0 0 0 1px var(--m-purple); }
+.m-app .m-autosize input { outline: 0; }
+.m-autosize input { grid-area: 1 / 1; width: 100%; min-width: 0; padding: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; letter-spacing: inherit; text-align: center; }
+.m-quick { display: flex; flex-wrap: wrap; gap: 8px; }
 .m-sheet-links { display: grid; gap: 4px; padding-top: 4px; }
 .m-text-btn { display: flex; align-items: center; gap: 10px; min-height: 48px; color: var(--m-muted); font-size: 15px; font-weight: 600; }
 .m-text-btn--danger { color: var(--m-red); }

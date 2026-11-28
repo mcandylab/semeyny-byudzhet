@@ -15,6 +15,7 @@ const form = reactive({
   payday: goal?.payday || 0,
   dueDate: goal?.dueDate || ""
 });
+const plannedText = ref(form.planned ? fmt(form.planned) : "");
 const confirming = ref("");
 const busy = ref(false);
 
@@ -27,8 +28,18 @@ const plannedWidth = computed(() => (target.value ? Math.min(100 - savedWidth.va
 const paydayOptions = [{ value: 0, label: "Не выбрано" }, { value: 20, label: "20-го" }, { value: 5, label: "5-го" }];
 const canSave = computed(() => form.name.trim() && !busy.value);
 
+function setPlanned(value) {
+  form.planned = Math.max(0, value);
+  plannedText.value = form.planned ? fmt(form.planned) : "";
+}
+
 function step(delta) {
-  form.planned = Math.max(0, form.planned + delta);
+  setPlanned(form.planned + delta);
+}
+
+function typePlanned(event) {
+  plannedText.value = event.target.value;
+  form.planned = parseAmount(event.target.value);
 }
 
 function openPicker(event) {
@@ -92,12 +103,12 @@ async function act(kind) {
       <span class="m-field-label">Отложить в {{ month.prepositional }}</span>
       <div class="m-big-stepper">
         <button type="button" aria-label="Уменьшить на 1 000 ₽" :disabled="!form.planned" @click="step(-1000)"><MobileIcon name="minus" /></button>
-        <b><MobileMoney :value="form.planned" /></b>
+        <span class="m-big-stepper-input"><span class="m-autosize" :data-value="plannedText || '0'"><input :value="plannedText" size="1" inputmode="decimal" placeholder="0" :aria-label="`Отложить в ${month.prepositional}, ₽`" @input="typePlanned" @blur="setPlanned(form.planned)"></span><span>₽</span></span>
         <button type="button" aria-label="Увеличить на 1 000 ₽" @click="step(1000)"><MobileIcon name="plus" /></button>
       </div>
       <div class="m-quick">
         <button v-for="value in [1000, 5000, 10000]" :key="value" type="button" class="m-chip m-chip--button" @click="step(value)">+{{ fmt(value) }} ₽</button>
-        <button v-if="form.planned" type="button" class="m-chip m-chip--button" @click="form.planned = 0">Обнулить</button>
+        <button v-if="form.planned" type="button" class="m-chip m-chip--button" @click="setPlanned(0)">Обнулить</button>
       </div>
     </div>
 
