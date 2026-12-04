@@ -141,35 +141,50 @@ function ownEnvelope(app, auth, id) {
   return envelope;
 }
 
-// A purchase takes money out of an envelope, a deposit puts it in. The operation
-// and the new balance are saved in one transaction, so they can never disagree.
+// Adds `change` to the balance of an envelope that is not archived. Money only
+// leaves an envelope that has enough of it; `refusal(title, left)` explains the shortage.
+function moveMoney(txApp, envelope, change, refusal) {
+  const title = envelope.getString("name");
+  if (envelope.getBool("archived")) throw new BadRequestError(`Конверт «${title}» в архиве. Верните его из архива, чтобы менять остаток`);
+  const balance = envelope.getFloat("balance");
+  if (change < 0 && -change > balance) throw new BadRequestError(refusal(title, rubles(balance)));
+  envelope.set("balance", round2(balance + change));
+  txApp.save(envelope);
+}
+
+// A purchase takes money out of an envelope, a deposit puts it in, a transfer
+// moves it from one envelope to another. The operation and the new balances are
+// saved in one transaction, so they can never disagree.
 function recordOperation(app, auth, body) {
-  const type = body.type === "deposit" || body.type === "purchase" ? body.type : "";
-  if (!type) throw new BadRequestError("Выберите покупку или пополнение");
-  const deposit = type === "deposit";
+  const type = ["purchase", "deposit", "transfer"].includes(body.type) ? body.type : "";
+  if (!type) throw new BadRequestError("Выберите покупку, пополнение или перевод");
   const amount = round2(Number(body.amount));
   if (!(amount > 0)) throw new BadRequestError("Укажите сумму больше нуля");
   if (amount > 100000000) throw new BadRequestError("Слишком большая сумма");
   const date = String(body.date || "");
   if (!/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(date)) throw new BadRequestError("Укажите дату операции");
-  const days = deposit ? 0 : Math.round(Number(body.days) || 0);
+  const days = type === "purchase" ? Math.round(Number(body.days) || 0) : 0;
   if (days < 0 || days > 366) throw new BadRequestError("Дней покупки: от 0 до 366");
-  const name = String(body.name || "").trim().slice(0, 200) || (deposit ? "Пополнение" : "Покупка");
+  const name = String(body.name || "").trim().slice(0, 200) || { purchase: "Покупка", deposit: "Пополнение", transfer: "Перевод" }[type];
 
   let operation;
   let envelope;
+  let toEnvelope = null;
   app.runInTransaction((txApp) => {
     envelope = ownEnvelope(txApp, auth, body.envelope);
-    const title = envelope.getString("name");
-    if (envelope.getBool("archived")) throw new BadRequestError(`Конверт «${title}» в архиве`);
-    const balance = envelope.getFloat("balance");
-    if (!deposit && amount > balance) throw new BadRequestError(`В конверте «${title}» недостаточно: есть ${rubles(balance)}`);
-    envelope.set("balance", round2(balance + (deposit ? amount : -amount)));
-    txApp.save(envelope);
-
     operation = new Record(txApp.findCollectionByNameOrId("operations"));
+    if (type === "transfer") {
+      toEnvelope = ownEnvelope(txApp, auth, body.to_envelope);
+      if (toEnvelope.id === envelope.id) throw new BadRequestError("Выберите другой конверт, куда переводить");
+      moveMoney(txApp, envelope, -amount, (title, left) => `В конверте «${title}» недостаточно: есть ${left}`);
+      moveMoney(txApp, toEnvelope, amount);
+      operation.set("to_envelope", toEnvelope.id);
+      operation.set("to_envelope_name", toEnvelope.getString("name"));
+    } else {
+      moveMoney(txApp, envelope, type === "deposit" ? amount : -amount, (title, left) => `В конверте «${title}» недостаточно: есть ${left}`);
+    }
     operation.set("envelope", envelope.id);
-    operation.set("envelope_name", title);
+    operation.set("envelope_name", envelope.getString("name"));
     operation.set("type", type);
     operation.set("name", name);
     operation.set("amount", amount);
@@ -178,12 +193,14 @@ function recordOperation(app, auth, body) {
     operation.set("created_by", auth.id);
     txApp.save(operation);
   });
-  return { operation, envelope };
+  return toEnvelope ? { operation, envelope, toEnvelope } : { operation, envelope };
 }
 
-// Undo returns the money of a purchase to its envelope or takes a deposit back out.
+// Undo returns the money of a purchase to its envelope, takes a deposit back out,
+// or moves a transfer back to the envelope it came from.
 function undoOperation(app, auth, id) {
   let envelope;
+  let toEnvelope = null;
   app.runInTransaction((txApp) => {
     let operation;
     try {
@@ -192,17 +209,19 @@ function undoOperation(app, auth, id) {
       throw new NotFoundError("Операция не найдена");
     }
     envelope = ownEnvelope(txApp, auth, operation.getString("envelope"));
-    const title = envelope.getString("name");
-    if (envelope.getBool("archived")) throw new BadRequestError(`Конверт «${title}» в архиве. Верните его, чтобы отменить операцию`);
-    const deposit = operation.getString("type") === "deposit";
+    const type = operation.getString("type");
     const amount = operation.getFloat("amount");
-    const balance = envelope.getFloat("balance");
-    if (deposit && amount > balance) throw new BadRequestError(`Нельзя отменить пополнение: в «${title}» осталось ${rubles(balance)}`);
-    envelope.set("balance", round2(balance + (deposit ? -amount : amount)));
-    txApp.save(envelope);
+    if (type === "transfer") {
+      toEnvelope = ownEnvelope(txApp, auth, operation.getString("to_envelope"));
+      moveMoney(txApp, toEnvelope, -amount, (title, left) => `Нельзя отменить перевод: в «${title}» осталось ${left}`);
+      moveMoney(txApp, envelope, amount);
+    } else {
+      const deposit = type === "deposit";
+      moveMoney(txApp, envelope, deposit ? -amount : amount, (title, left) => `Нельзя отменить пополнение: в «${title}» осталось ${left}`);
+    }
     txApp.delete(operation);
   });
-  return { envelope };
+  return toEnvelope ? { envelope, toEnvelope } : { envelope };
 }
 
 function categoryIds(app) {
@@ -395,16 +414,24 @@ function exportBudget(app) {
       payday: Number(goal.getString("payday")) || 0,
       closed: goal.getBool("closed")
     })),
-    purchases: operations.map((operation) => ({
-      id: operation.id,
-      type: operation.getString("type"),
-      name: operation.getString("name"),
-      amount: operation.getFloat("amount"),
-      balanceId: operation.getString("envelope"),
-      balanceName: operation.getString("envelope_name"),
-      days: operation.getInt("days"),
-      date: dateOnly(operation.getString("date"))
-    })),
+    // The old app knows only purchases and deposits: a transfer becomes both.
+    purchases: operations.flatMap((operation) => {
+      const entry = {
+        id: operation.id,
+        type: operation.getString("type"),
+        name: operation.getString("name"),
+        amount: operation.getFloat("amount"),
+        balanceId: operation.getString("envelope"),
+        balanceName: operation.getString("envelope_name"),
+        days: operation.getInt("days"),
+        date: dateOnly(operation.getString("date"))
+      };
+      if (entry.type !== "transfer") return [entry];
+      return [
+        { ...entry, id: `${entry.id}-out`, type: "purchase" },
+        { ...entry, id: `${entry.id}-in`, type: "deposit", balanceId: operation.getString("to_envelope"), balanceName: operation.getString("to_envelope_name") }
+      ];
+    }),
     creditNote: household.getString("credit_note"),
     updatedAt: updatedAt ? updatedAt.replace(" ", "T") : now.toISOString()
   };

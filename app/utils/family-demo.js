@@ -135,20 +135,36 @@ export function createDemoApi({ signedIn = true } = {}) {
     async recordOperation(body) {
       const envelope = find("envelopes", body.envelope);
       const deposit = body.type === "deposit";
+      const transfer = body.type === "transfer";
+      const toEnvelope = transfer ? find("envelopes", body.to_envelope) : null;
+      if (toEnvelope === envelope) fail("Выберите другой конверт, куда переводить");
       if (!deposit && body.amount > envelope.balance) fail(`В конверте «${envelope.name}» недостаточно денег`);
       envelope.balance += deposit ? body.amount : -body.amount;
       envelope.updated = stamp();
+      if (toEnvelope) {
+        toEnvelope.balance += body.amount;
+        toEnvelope.updated = stamp();
+      }
       const operation = {
         id: newId(), envelope: envelope.id, envelope_name: envelope.name, type: body.type, amount: body.amount,
-        name: body.name || (deposit ? "Пополнение" : "Покупка"), days: deposit ? 0 : body.days,
+        name: body.name || (transfer ? "Перевод" : deposit ? "Пополнение" : "Покупка"), days: body.type === "purchase" ? body.days : 0,
+        ...(toEnvelope ? { to_envelope: toEnvelope.id, to_envelope_name: toEnvelope.name } : {}),
         date: dayToPb(body.date), created_by: user.id, created: stamp(), updated: stamp()
       };
       db.operations.push(operation);
-      return clone({ operation, envelope });
+      return clone(toEnvelope ? { operation, envelope, toEnvelope } : { operation, envelope });
     },
     async undoOperation(id) {
       const operation = find("operations", id);
       const envelope = find("envelopes", operation.envelope);
+      if (operation.type === "transfer") {
+        const toEnvelope = find("envelopes", operation.to_envelope);
+        if (operation.amount > toEnvelope.balance) fail(`Нельзя отменить перевод: в «${toEnvelope.name}» осталось меньше`);
+        toEnvelope.balance -= operation.amount;
+        envelope.balance += operation.amount;
+        db.operations = db.operations.filter(record => record.id !== id);
+        return clone({ envelope, toEnvelope });
+      }
       const deposit = operation.type === "deposit";
       if (deposit && operation.amount > envelope.balance) fail(`Нельзя отменить пополнение: в «${envelope.name}» осталось меньше`);
       envelope.balance += deposit ? -operation.amount : operation.amount;

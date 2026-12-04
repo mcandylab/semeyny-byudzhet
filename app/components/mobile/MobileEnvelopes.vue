@@ -48,9 +48,11 @@ async function undo(item) {
   busy.value = "";
   if (!done) return;
   swiped.value = "";
-  budget.notify(item.type === "deposit"
-    ? `Пополнение отменено: −${fmt(item.amount)} ₽ из «${item.envelope}»`
-    : `Покупка отменена: ${fmt(item.amount)} ₽ вернулись в «${item.envelope}»`);
+  budget.notify({
+    deposit: `Пополнение отменено: −${fmt(item.amount)} ₽ из «${item.envelope}»`,
+    purchase: `Покупка отменена: ${fmt(item.amount)} ₽ вернулись в «${item.envelope}»`,
+    transfer: `Перевод отменён: ${fmt(item.amount)} ₽ вернулись в «${item.envelope}»`
+  }[item.type]);
 }
 </script>
 
@@ -78,6 +80,9 @@ async function undo(item) {
     <div class="m-actions">
       <button class="m-btn m-btn--primary" type="button" @click="$emit('open', 'operation', { type: 'purchase' })"><MobileIcon name="minus" />Покупка</button>
       <button class="m-btn m-btn--surface" type="button" @click="$emit('open', 'operation', { type: 'deposit' })"><MobileIcon name="plus" />Пополнение</button>
+    </div>
+    <div v-if="budget.envelopes.length > 1" class="m-actions">
+      <button class="m-btn m-btn--ghost" type="button" @click="$emit('open', 'operation', { type: 'transfer' })"><MobileIcon name="transfer" />Перевод между конвертами</button>
     </div>
 
     <div class="m-section-head"><h2 class="m-h2">Мои <b>конверты</b></h2></div>
@@ -113,7 +118,7 @@ async function undo(item) {
 
     <div class="m-section-head"><h2 class="m-h2">История <b>операций</b></h2></div>
     <template v-if="groups.length">
-      <p class="m-hint m-hint--flush">Смахните операцию влево, чтобы отменить её. Сумма вернётся в тот же конверт.</p>
+      <p class="m-hint m-hint--flush">Смахните операцию влево, чтобы отменить её. Деньги вернутся туда, где были.</p>
       <section v-for="group in groups" :key="group.day">
         <p class="m-day-label">{{ group.label }}</p>
         <ul class="m-list">
@@ -136,6 +141,6 @@ async function undo(item) {
       </section>
       <button v-if="hasMore" class="m-add-row" type="button" @click="limit += PAGE">Показать ещё</button>
     </template>
-    <p v-else class="m-empty">Здесь появятся покупки и пополнения.</p>
+    <p v-else class="m-empty">Здесь появятся покупки, пополнения и переводы.</p>
   </div>
 </template>

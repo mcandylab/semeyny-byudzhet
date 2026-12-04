@@ -73,17 +73,20 @@ export function createFamilyBudget(api) {
 
   const operations = computed(() => db.operations.map(record => {
     const envelope = envelopeById.value[record.envelope];
+    const transfer = record.type === "transfer";
     return {
       id: record.id,
-      type: record.type === "deposit" ? "deposit" : "purchase",
+      type: transfer || record.type === "deposit" ? record.type : "purchase",
       name: record.name,
       amount: record.amount || 0,
       days: record.days || 0,
       date: dayFromPb(record.date),
       created: record.created,
       envelopeId: record.envelope,
-      // The name the envelope had when the operation was recorded.
+      // The names the envelopes had when the operation was recorded.
       envelope: record.envelope_name,
+      toEnvelopeId: transfer ? record.to_envelope : "",
+      toEnvelope: transfer ? record.to_envelope_name : "",
       icon: envelope?.icon || "cart",
       color: envelope?.color || "var(--m-muted)"
     };
@@ -144,9 +147,9 @@ export function createFamilyBudget(api) {
     return Object.values(totals).sort((a, b) => b.amount - a.amount);
   });
 
-  // Deposits minus purchases in the selected month.
+  // Deposits minus purchases in the selected month; transfers keep the total as it is.
   const monthFlow = computed(() => operations.value
-    .filter(item => item.date.startsWith(month.value))
+    .filter(item => item.date.startsWith(month.value) && item.type !== "transfer")
     .reduce((total, item) => total + (item.type === "deposit" ? item.amount : -item.amount), 0));
 
   const members = computed(() => [...db.users].sort((a, b) => (
@@ -402,24 +405,28 @@ export function createFamilyBudget(api) {
   }
 
   function recordOperation(form) {
+    const transfer = form.type === "transfer";
     return run(async () => {
-      const { operation, envelope } = await api.recordOperation({
+      const { operation, envelope, toEnvelope } = await api.recordOperation({
         envelope: form.envelope,
+        ...(transfer ? { to_envelope: form.toEnvelope } : {}),
         type: form.type,
         name: form.name.trim(),
         amount: form.amount,
-        days: form.type === "deposit" ? 0 : form.days,
+        days: form.type === "purchase" ? form.days : 0,
         date: form.date
       });
       put("envelopes", envelope);
+      if (toEnvelope) put("envelopes", toEnvelope);
       put("operations", operation);
-    }, "Не удалось записать операцию");
+    }, transfer ? "Не удалось перевести деньги" : "Не удалось записать операцию");
   }
 
   function undoOperation(id) {
     return run(async () => {
-      const { envelope } = await api.undoOperation(id);
+      const { envelope, toEnvelope } = await api.undoOperation(id);
       put("envelopes", envelope);
+      if (toEnvelope) put("envelopes", toEnvelope);
       drop("operations", id);
     }, "Не удалось отменить операцию");
   }
@@ -502,12 +509,20 @@ export function createFamilyBudget(api) {
       })),
       balances: envelopes.value.map(item => ({ id: item.id, name: item.name, amount: item.amount, category: item.category })),
       goals: allGoals.value.map(({ closedAt, ...goal }) => goal),
+      // The old app knows only purchases and deposits: a transfer becomes both.
       purchases: [...db.operations]
         .sort((a, b) => String(a.created).localeCompare(String(b.created)))
-        .map(record => ({
-          id: record.id, type: record.type, name: record.name, amount: record.amount, balanceId: record.envelope,
-          balanceName: record.envelope_name, days: record.days, date: dayFromPb(record.date)
-        })),
+        .flatMap(record => {
+          const entry = {
+            id: record.id, type: record.type, name: record.name, amount: record.amount, balanceId: record.envelope,
+            balanceName: record.envelope_name, days: record.days, date: dayFromPb(record.date)
+          };
+          if (record.type !== "transfer") return [entry];
+          return [
+            { ...entry, id: `${record.id}-out`, type: "purchase" },
+            { ...entry, id: `${record.id}-in`, type: "deposit", balanceId: record.to_envelope, balanceName: record.to_envelope_name }
+          ];
+        }),
       creditNote: household.value?.credit_note || "",
       updatedAt: lastChange.value ? lastChange.value.replace(" ", "T") : new Date().toISOString()
     };

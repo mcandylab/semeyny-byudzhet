@@ -39,7 +39,7 @@ onRecordCreateRequest((e) => {
 }, "invites");
 
 // Operations move money, so they change only through these routes: the operation
-// and the envelope balance are saved together (see recordOperation in family_lib.js).
+// and the envelope balances are saved together (see recordOperation in family_lib.js).
 // The collection itself is read-only for the app (pb_migrations/1795806002_family_operations.js).
 routerAdd("POST", "/api/family/operations", (e) => {
   const family = require(`${__hooks}/family_lib.js`);
