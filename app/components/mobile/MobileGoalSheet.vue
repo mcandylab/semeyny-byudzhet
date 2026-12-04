@@ -135,7 +135,7 @@ async function act(kind) {
         <MobileIcon name="refresh" :size="20" />Снова открыть цель
       </button>
       <button v-else class="m-text-btn" type="button" :disabled="busy" @click="act('close')">
-        <MobileIcon name="archive" :size="20" />{{ confirming === 'close' ? 'Нажмите ещё раз: цель перестанет учитываться в планах' : 'Закрыть цель' }}
+        <MobileIcon name="archive" :size="20" />{{ confirming === 'close' ? 'Нажмите ещё раз: со следующей выплаты цель перестанет учитываться' : 'Закрыть цель' }}
       </button>
       <button class="m-text-btn m-text-btn--danger" type="button" :disabled="busy" @click="act('delete')">
         <MobileIcon name="trash" :size="20" />{{ confirming === 'delete' ? 'Нажмите ещё раз, чтобы удалить' : 'Удалить цель' }}

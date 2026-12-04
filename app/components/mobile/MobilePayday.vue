@@ -10,7 +10,8 @@ const pay = computed(() => (props.payday === 5 ? budget.calc.p5 : budget.calc.p2
 const dates = computed(() => paydayDates(pay.value));
 const tone = computed(() => (props.payday === 5 ? "cyan" : "purple"));
 const items = computed(() => budget.expenses.filter(item => item.payday === props.payday));
-const savings = computed(() => budget.goals.filter(goal => goal.payday === props.payday && goal.planned > 0));
+// Goals closed after this payday still count here: their money is already set aside.
+const savings = computed(() => pay.value.goals.filter(goal => goal.planned > 0));
 const paidCount = computed(() => items.value.filter(item => item.paid).length);
 const distributed = computed(() => pay.value.expenses + pay.value.tithe + pay.value.goalAllocated);
 const bar = computed(() => [
@@ -18,7 +19,7 @@ const bar = computed(() => [
   { key: "tithe", label: `Десятина ${budget.household?.tithe_rate || 0}%`, value: pay.value.tithe, color: "var(--m-contrast)" },
   { key: "goals", label: "На цели", value: pay.value.goalAllocated, color: "var(--m-cyan)" }
 ]);
-const due = goal => (goal.dueDate ? `к ${longDate(goal.dueDate)}` : "Без срока");
+const due = goal => (goal.closed ? `Закрыта ${longDate(goal.closedAt)}` : goal.dueDate ? `к ${longDate(goal.dueDate)}` : "Без срока");
 </script>
 
 <template>

@@ -74,7 +74,8 @@ export function normalizeState(value) {
       planned: Math.max(0, Number(item.planned) || 0),
       dueDate: /^\d{4}-\d{2}-\d{2}$/.test(item.dueDate) ? item.dueDate : "",
       payday: [5, 20].includes(Number(item.payday)) ? Number(item.payday) : 0,
-      closed: item.closed === true
+      closed: item.closed === true,
+      closedAt: /^\d{4}-\d{2}-\d{2}$/.test(item.closedAt) ? item.closedAt : ""
     })) : [],
     purchases: Array.isArray(value.purchases) ? value.purchases.map((item, index) => ({
       id: String(item.id || `p${Date.now()}-${index}`),
@@ -133,6 +134,10 @@ function sumItems(items) {
   return items.reduce((total, item) => total + (Number(item.amount) || 0), 0);
 }
 
+function sumPlanned(goals) {
+  return goals.reduce((total, goal) => total + goal.planned, 0);
+}
+
 function foodCalculation(payday, expenses, year, monthNumber) {
   const budget = sumItems(expenses.filter(item => ["продукты", "еда"].includes(item.name.trim().toLowerCase())));
   const start = payday === 5 ? new Date(year, monthNumber, 6) : new Date(year, monthNumber - 1, 21);
@@ -145,6 +150,12 @@ function foodCalculation(payday, expenses, year, monthNumber) {
     foodDaily: days ? Math.round(budget / days) : 0,
     foodPeriod: payday === 5 ? `6–20 ${nextMonthName}` : `21 ${MONTHS_GENITIVE[monthNumber - 1]}–5 ${nextMonthName}`
   };
+}
+
+// A closed goal still takes its planned amount from the payday it was closed after:
+// that money already went to it. From the next payday of its own it counts no more.
+function closedWithin(goal, from, to) {
+  return goal.closed && Boolean(goal.closedAt) && goal.closedAt >= dateKey(from) && goal.closedAt < dateKey(to);
 }
 
 export function calculate(state) {
@@ -164,12 +175,17 @@ export function calculate(state) {
   const date20 = new Date(year, monthNumber - 1, 20);
   const pay5 = adjustedPayday(date5);
   const pay20 = adjustedPayday(date20);
+  const next5 = adjustedPayday(new Date(year, monthNumber + 1, 5));
+  const next20 = adjustedPayday(new Date(year, monthNumber, 20));
   const activeGoals = state.goals.filter(goal => !goal.closed);
+  const goals5 = state.goals.filter(goal => goal.payday === 5 && (!goal.closed || closedWithin(goal, pay5, next5)));
+  const goals20 = state.goals.filter(goal => goal.payday === 20 && (!goal.closed || closedWithin(goal, pay20, next20)));
   const goalTarget = activeGoals.reduce((total, goal) => total + goal.target, 0);
   const goalSaved = state.goals.reduce((total, goal) => total + goal.saved, 0);
   const goalAllocated = activeGoals.reduce((total, goal) => total + goal.planned, 0);
-  const goalAllocated5 = activeGoals.filter(goal => goal.payday === 5).reduce((total, goal) => total + goal.planned, 0);
-  const goalAllocated20 = activeGoals.filter(goal => goal.payday === 20).reduce((total, goal) => total + goal.planned, 0);
+  const goalAllocated5 = sumPlanned(goals5);
+  const goalAllocated20 = sumPlanned(goals20);
+  const goalClosed = sumPlanned([...goals5, ...goals20].filter(goal => goal.closed));
   const goalWithoutPayday = activeGoals.filter(goal => !goal.payday).reduce((total, goal) => total + goal.planned, 0);
   const goalRemaining = activeGoals.reduce((total, goal) => total + Math.max(0, goal.target - goal.saved - goal.planned), 0);
   const free = firstSalary + secondSalary - expenseSum5 - expenseSum20 - tithe5 - tithe20;
@@ -188,9 +204,11 @@ export function calculate(state) {
     goalAllocated,
     goalAllocated5,
     goalAllocated20,
+    // Planned amounts of goals closed after this month's paydays: already set aside.
+    goalClosed,
     goalWithoutPayday,
     goalRemaining,
-    unassigned: free - goalAllocated,
+    unassigned: free - goalAllocated - goalClosed,
     p5: {
       payday: 5,
       salary: secondSalary,
@@ -199,6 +217,7 @@ export function calculate(state) {
       tithe: tithe5,
       free: secondSalary - expenseSum5 - tithe5,
       goalAllocated: goalAllocated5,
+      goals: goals5,
       afterGoals: secondSalary - expenseSum5 - tithe5 - goalAllocated5,
       date: pay5,
       nominalDate: date5,
@@ -213,6 +232,7 @@ export function calculate(state) {
       tithe: tithe20,
       free: firstSalary - expenseSum20 - tithe20,
       goalAllocated: goalAllocated20,
+      goals: goals20,
       afterGoals: firstSalary - expenseSum20 - tithe20 - goalAllocated20,
       date: pay20,
       nominalDate: date20,
@@ -220,6 +240,21 @@ export function calculate(state) {
       ...food20
     }
   };
+}
+
+// The payday whose money the family lives on at `today` ("YYYY-MM-DD"), with the date
+// of the next one. A month's 20th pays its first half, its 5th comes next month and
+// pays the second half, so the current payday may belong to the previous month.
+export function currentPayday(state, today) {
+  const { year, month } = parseMonth(today.slice(0, 7));
+  const paydays = [-1, 0, 1].flatMap(offset => {
+    const date = new Date(year, month - 1 + offset, 1);
+    const key = `${date.getFullYear()}-${pad(date.getMonth() + 1)}`;
+    const totals = calculate({ ...state, month: key });
+    return [{ ...totals.p20, month: key }, { ...totals.p5, month: key }];
+  }).sort((a, b) => a.date - b.date);
+  const index = paydays.findLastIndex(payday => dateKey(payday.date) <= today);
+  return { ...paydays[index], next: paydays[index + 1].date };
 }
 
 // Legacy family links and Supabase rows (scripts/legacy-export.mjs) carry base64url data.

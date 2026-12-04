@@ -2,10 +2,10 @@
 // the screens read, and the actions that change records. The api is
 // createPocketbaseApi (the real app) or createDemoApi (the design pages).
 
-import { automaticWorkdays, calculate } from "~/utils/budget";
+import { automaticWorkdays, calculate, currentPayday } from "~/utils/budget";
 import { COLLECTIONS, errorMessage } from "~/utils/family-api";
 import {
-  byPosition, categoryMeta, dayFromPb, dayLabel, dayToPb, monthKey, nextPosition
+  byPosition, categoryMeta, dayFromPb, dayLabel, dayToPb, monthKey, nextPosition, todayKey
 } from "~/utils/family";
 
 const BUDGET_KEY = Symbol("family-budget");
@@ -30,6 +30,7 @@ export function createFamilyBudget(api) {
   const online = ref(true);
   const saving = ref(0);
   const month = ref(monthKey());
+  const today = ref(todayKey());
   const toast = ref(null);
   let toastTimer;
   let connectedBefore = false;
@@ -120,20 +121,22 @@ export function createFamilyBudget(api) {
     payday: Number(record.payday) || 0,
     dueDate: dayFromPb(record.due_date),
     closed: Boolean(record.closed),
-    closedAt: record.closed ? dayFromPb(record.updated) : ""
+    closedAt: record.closed ? dayFromPb(record.closed_at || record.updated) : ""
   })));
   const goals = computed(() => allGoals.value.filter(goal => !goal.closed));
   const closedGoals = computed(() => allGoals.value.filter(goal => goal.closed));
 
   // The old app's state shape, so calculate() gives exactly the same totals.
-  const calc = computed(() => calculate({
-    month: month.value,
+  const plan = computed(() => ({
     settings: { salary: household.value?.salary || 0, titheRate: household.value?.tithe_rate || 0 },
     workdays: Object.fromEntries(db.workday_overrides.map(item => [item.month, { first: item.first_days, second: item.second_days }])),
     expenses: expenses.value,
     balances: envelopes.value,
     goals: allGoals.value
   }));
+  const calc = computed(() => calculate({ ...plan.value, month: month.value }));
+  // The payday the family lives on now, whatever month the screens show.
+  const current = computed(() => currentPayday(plan.value, today.value));
   const autoWorkdays = computed(() => automaticWorkdays(month.value));
   const workdaysManual = computed(() => db.workday_overrides.some(item => item.month === month.value));
 
@@ -254,8 +257,10 @@ export function createFamilyBudget(api) {
   }
 
   function onVisible() {
+    if (document.visibilityState !== "visible") return;
+    today.value = todayKey();
     // Phones pause background tabs and may drop the live connection silently.
-    if (document.visibilityState === "visible" && phase.value === "ready" && !api.snapshot) reload().catch(() => {});
+    if (phase.value === "ready" && !api.snapshot) reload().catch(() => {});
   }
 
   function attach() {
@@ -448,8 +453,9 @@ export function createFamilyBudget(api) {
   }
 
   function setGoalClosed(id, closed) {
-    // A closed goal no longer takes money from a payday.
-    return run(async () => put("goals", await api.update("goals", id, closed ? { closed, planned: 0 } : { closed })));
+    // A closed goal keeps its planned amount for the payday it was closed after
+    // and stops taking money from the next one (calculate in utils/budget.js).
+    return run(async () => put("goals", await api.update("goals", id, { closed, closed_at: closed ? dayToPb(todayKey()) : "" })));
   }
 
   function deleteGoal(id) {
@@ -532,7 +538,7 @@ export function createFamilyBudget(api) {
     demo: Boolean(api.demo),
     db, user, phase, loadError, online, saving, status, month, toast,
     household, isOwner, expenses, envelopes, archivedEnvelopes, envelopeById, operations, operationGroups,
-    quickEnvelopes, goals, closedGoals, calc, autoWorkdays, workdaysManual, categoryTotals, monthFlow,
+    quickEnvelopes, goals, closedGoals, calc, current, autoWorkdays, workdaysManual, categoryTotals, monthFlow,
     members, invites, lastChange,
     attach, detach, start, login, join, logout, notify, backup,
     updateHousehold, saveWorkdays, togglePaid, saveExpense, deleteExpense, saveEnvelope, setEnvelopeArchived,

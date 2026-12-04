@@ -6,12 +6,15 @@ defineEmits(["go", "open"]);
 const budget = useFamilyBudget();
 const calc = computed(() => budget.calc);
 const month = computed(() => monthInfo(budget.month));
+// What is left of the payday the family lives on now, until the next one comes.
+const current = computed(() => budget.current);
+const nextPayday = computed(() => paydayDates({ date: current.value.next, nominalDate: current.value.next }).date);
 
 const R = 46;
 const C = 2 * Math.PI * R;
 const parts = computed(() => [
   { key: "expenses", label: "расходы", value: calc.value.expenses, color: "var(--m-purple)", width: 24 },
-  { key: "goals", label: "цели", value: calc.value.goalAllocated, color: "var(--m-cyan)", width: 16 },
+  { key: "goals", label: "цели", value: calc.value.goalAllocated + calc.value.goalClosed, color: "var(--m-cyan)", width: 16 },
   { key: "tithe", label: "десятина", value: calc.value.tithe, color: "var(--m-contrast)", width: 16 },
   { key: "free", label: "свободно", value: Math.max(0, calc.value.unassigned), color: "var(--m-track)", width: 16 }
 ]);
@@ -62,9 +65,8 @@ const recent = computed(() => budget.operations.slice(0, 3));
       <section class="m-hero">
         <div class="m-hero-text">
           <p class="m-label"><b>Свободный</b> остаток</p>
-          <p class="m-display" :class="{ 'm-minus': calc.unassigned < 0 }"><MobileMoney :value="calc.unassigned" :sign="calc.unassigned < 0 ? '−' : ''" /></p>
-          <span v-if="calc.unassigned < 0" class="m-chip m-chip--warn">Не хватает зарплаты</span>
-          <span v-else-if="calc.goalAllocated > 0" class="m-chip">Цели {{ fmt(calc.goalAllocated) }} ₽ вычтены</span>
+          <p class="m-display" :class="{ 'm-minus': current.afterGoals < 0 }"><MobileMoney :value="current.afterGoals" :sign="current.afterGoals < 0 ? '−' : ''" /></p>
+          <span class="m-chip" :class="{ 'm-chip--warn': current.afterGoals < 0 }">{{ current.afterGoals < 0 ? 'Не хватает до' : 'До выплаты' }} {{ nextPayday }}</span>
         </div>
         <div class="m-donut">
           <svg viewBox="0 0 124 124" role="img" :aria-label="donutLabel">

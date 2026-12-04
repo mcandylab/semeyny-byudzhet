@@ -50,11 +50,17 @@ legacy.purchases.forEach((item, index) => {
 });
 
 // Totals of the old app for the month the family was viewing, and the neighbours.
+// The goals each payday counts are compared by name: their ids change in the move.
+const totalsOf = (state, month) => {
+  const totals = calculate({ ...state, month });
+  const names = payday => ({ ...payday, goals: payday.goals.map(goal => goal.name) });
+  return { ...totals, p5: names(totals.p5), p20: names(totals.p20) };
+};
 for (const offset of [-1, 0, 1]) {
   const [year, month] = legacy.month.split("-").map(Number);
   const date = new Date(year, month - 1 + offset, 1);
   const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
-  same(`calculate(${key})`, calculate({ ...legacy, month: key }), calculate({ ...migrated, month: key }));
+  same(`calculate(${key})`, totalsOf(legacy, key), totalsOf(migrated, key));
 }
 
 if (problems.length) {
