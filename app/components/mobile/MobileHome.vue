@@ -62,9 +62,9 @@ const recent = computed(() => budget.operations.slice(0, 3));
       <section class="m-hero">
         <div class="m-hero-text">
           <p class="m-label"><b>Свободный</b> остаток</p>
-          <p class="m-display" :class="{ 'm-minus': calc.free < 0 }"><MobileMoney :value="calc.free" :sign="calc.free < 0 ? '−' : ''" /></p>
-          <span v-if="calc.unassigned >= 0" class="m-chip m-chip--yellow">{{ fmt(calc.unassigned) }} ₽ не распределено</span>
-          <span v-else class="m-chip m-chip--warn">На цели выделено на {{ fmt(calc.unassigned) }} ₽ больше</span>
+          <p class="m-display" :class="{ 'm-minus': calc.unassigned < 0 }"><MobileMoney :value="calc.unassigned" :sign="calc.unassigned < 0 ? '−' : ''" /></p>
+          <span v-if="calc.unassigned < 0" class="m-chip m-chip--warn">Не хватает зарплаты</span>
+          <span v-else-if="calc.goalAllocated > 0" class="m-chip">Цели {{ fmt(calc.goalAllocated) }} ₽ вычтены</span>
         </div>
         <div class="m-donut">
           <svg viewBox="0 0 124 124" role="img" :aria-label="donutLabel">
