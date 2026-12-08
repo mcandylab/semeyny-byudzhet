@@ -31,11 +31,12 @@ spec:
           - path: /mcp
             splits:
               - percent: 100
-                serviceName: mcp
+                serviceName: mcp-route
                 serviceNamespace: money
                 servicePort: 80
+          # The app and its API (20-pocketbase.yaml).
           - splits:
               - percent: 100
-                serviceName: pocketbase
+                serviceName: pocketbase-route
                 serviceNamespace: money
                 servicePort: 80

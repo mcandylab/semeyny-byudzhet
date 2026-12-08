@@ -1,6 +1,6 @@
 # MCP server for agents (mcp/): https://money.mcandylab.ru/mcp, routed by
-# 30-ingress.yaml. A stateless Node pod that talks to PocketBase inside the
-# namespace as its own family member.
+# 30-ingress.yaml through the mcp-route ExternalName. A stateless Node pod that
+# talks to PocketBase inside the namespace as its own family member.
 #
 # The bundled server comes from the money-mcp ConfigMap (scripts/deploy-k8s.sh).
 # The token and the agent's login live in the money-mcp Secret
@@ -18,6 +18,22 @@ spec:
     - name: http
       port: 80
       targetPort: 8080
+---
+# The KIngress points at this ExternalName instead of mcp: net-kourier keeps the
+# pod IPs of a plain Service until the ingress itself changes, so a restarted pod
+# would stay unreachable, and while mcp has no ready pod it stops updating the
+# whole ingress. ExternalName backends resolve through DNS and are not checked.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-route
+  namespace: money
+spec:
+  type: ExternalName
+  externalName: mcp.money.svc.cluster.local
+  ports:
+    - name: http
+      port: 80
 ---
 apiVersion: apps/v1
 kind: Deployment
