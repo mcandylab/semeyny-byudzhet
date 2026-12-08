@@ -4,6 +4,7 @@
 
 import { automaticWorkdays, calculate, currentPayday } from "~/utils/budget";
 import { COLLECTIONS, errorMessage } from "~/utils/family-api";
+import { goalFromRecord, planFromRecords } from "~/utils/family-plan";
 import {
   byPosition, categoryMeta, dayFromPb, dayLabel, dayToPb, monthKey, nextPosition, todayKey
 } from "~/utils/family";
@@ -112,28 +113,12 @@ export function createFamilyBudget(api) {
       .slice(0, 4);
   });
 
-  const allGoals = computed(() => [...db.goals].sort(byPosition).map(record => ({
-    id: record.id,
-    name: record.name,
-    target: record.target || 0,
-    saved: record.saved || 0,
-    planned: record.planned || 0,
-    payday: Number(record.payday) || 0,
-    dueDate: dayFromPb(record.due_date),
-    closed: Boolean(record.closed),
-    closedAt: record.closed ? dayFromPb(record.closed_at || record.updated) : ""
-  })));
+  const allGoals = computed(() => [...db.goals].sort(byPosition).map(goalFromRecord));
   const goals = computed(() => allGoals.value.filter(goal => !goal.closed));
   const closedGoals = computed(() => allGoals.value.filter(goal => goal.closed));
 
   // The old app's state shape, so calculate() gives exactly the same totals.
-  const plan = computed(() => ({
-    settings: { salary: household.value?.salary || 0, titheRate: household.value?.tithe_rate || 0 },
-    workdays: Object.fromEntries(db.workday_overrides.map(item => [item.month, { first: item.first_days, second: item.second_days }])),
-    expenses: expenses.value,
-    balances: envelopes.value,
-    goals: allGoals.value
-  }));
+  const plan = computed(() => planFromRecords(db));
   const calc = computed(() => calculate({ ...plan.value, month: month.value }));
   // The payday the family lives on now, whatever month the screens show.
   const current = computed(() => currentPayday(plan.value, today.value));

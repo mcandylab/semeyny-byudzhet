@@ -15,6 +15,7 @@
     "pb:serve": "npm run pb -- serve --http 127.0.0.1:8090",
     "legacy:migrate": "sh scripts/legacy-migrate.sh",
     "deploy:k8s": "sh scripts/deploy-k8s.sh",
+    "mcp:setup:k8s": "sh scripts/mcp-setup-k8s.sh",
     "legacy:sync:k8s": "sh scripts/k8s-legacy-sync.sh"
   },
   "dependencies": {

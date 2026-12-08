@@ -27,6 +27,13 @@ spec:
                 serviceName: acme-solver
                 serviceNamespace: money
                 servicePort: 80
+          # MCP server for agents (25-mcp.yaml).
+          - path: /mcp
+            splits:
+              - percent: 100
+                serviceName: mcp
+                serviceNamespace: money
+                servicePort: 80
           - splits:
               - percent: 100
                 serviceName: pocketbase

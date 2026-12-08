@@ -1,0 +1,99 @@
+# MCP server for agents (mcp/): https://money.mcandylab.ru/mcp, routed by
+# 30-ingress.yaml. A stateless Node pod that talks to PocketBase inside the
+# namespace as its own family member.
+#
+# The bundled server comes from the money-mcp ConfigMap (scripts/deploy-k8s.sh).
+# The token and the agent's login live in the money-mcp Secret
+# (scripts/mcp-setup-k8s.sh). Until the Secret exists, the pod answers 503 on /mcp.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp
+  namespace: money
+spec:
+  selector:
+    app: mcp
+  ports:
+    # Numeric targetPort: net-kourier ignores named ones and would route to port 0.
+    - name: http
+      port: 80
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp
+  namespace: money
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mcp
+  template:
+    metadata:
+      labels:
+        app: mcp
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mcp
+          image: node:24.23.0-alpine3.24
+          command: [node, /app/server.mjs]
+          env:
+            - name: PORT
+              value: "8080"
+            - name: HOST
+              value: 0.0.0.0
+            - name: POCKETBASE_URL
+              value: http://pocketbase
+            - name: FAMILY_TZ
+              value: Europe/Moscow
+            - name: NODE_ENV
+              value: production
+          envFrom:
+            # MCP_TOKEN, FAMILY_USERNAME, FAMILY_PASSWORD
+            - secretRef:
+                name: money-mcp
+                optional: true
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 10m
+              memory: 48Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: app
+              mountPath: /app
+              readOnly: true
+      volumes:
+        - name: app
+          configMap:
+            name: money-mcp
