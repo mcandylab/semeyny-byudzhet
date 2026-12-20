@@ -8,6 +8,8 @@ const calc = computed(() => budget.calc);
 const month = computed(() => monthInfo(budget.month));
 // What is left of the payday the family lives on now, until the next one comes.
 const current = computed(() => budget.current);
+// A long sum with kopecks (100 000,01 or −10 000,01) would run into the ring beside it.
+const longFree = computed(() => fmt(current.value.afterGoals).length + (current.value.afterGoals < 0 ? 1 : 0) > 9);
 const nextPayday = computed(() => paydayDates({ date: current.value.next, nominalDate: current.value.next }).date);
 
 const R = 46;
@@ -65,7 +67,7 @@ const recent = computed(() => budget.operations.slice(0, 3));
       <section class="m-hero">
         <div class="m-hero-text">
           <p class="m-label"><b>Свободный</b> остаток</p>
-          <p class="m-display" :class="{ 'm-minus': current.afterGoals < 0 }"><MobileMoney :value="current.afterGoals" :sign="current.afterGoals < 0 ? '−' : ''" /></p>
+          <p class="m-display" :class="{ 'm-minus': current.afterGoals < 0, 'm-display--md': longFree }"><MobileMoney :value="current.afterGoals" :sign="current.afterGoals < 0 ? '−' : ''" /></p>
           <span class="m-chip" :class="{ 'm-chip--warn': current.afterGoals < 0 }">{{ current.afterGoals < 0 ? 'Не хватает до' : 'До выплаты' }} {{ nextPayday }}</span>
         </div>
         <div class="m-donut">

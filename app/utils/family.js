@@ -19,10 +19,22 @@ export const CATEGORY_META = {
 
 export const categoryMeta = code => CATEGORY_META[code] || CATEGORY_META.other;
 
-const numberFormatter = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
+// Where the money lies: a card, cash or a bank account (pb_migrations/1795806005_family_accounts.js).
+export const ACCOUNT_KINDS = {
+  card: { label: "Карта", icon: "card", color: "var(--m-purple-light)" },
+  cash: { label: "Наличные", icon: "cash", color: "var(--m-green)" },
+  account: { label: "Счёт", icon: "bank", color: "var(--m-cyan-text)" }
+};
 
+export const accountKind = kind => ACCOUNT_KINDS[kind] || ACCOUNT_KINDS.account;
+
+const rublesFormatter = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
+const kopecksFormatter = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+// "12 450" for whole rubles, "12 450,50" with kopecks. parseAmount reads both back.
 export function fmt(value) {
-  return numberFormatter.format(Math.round(Math.abs(Number(value) || 0)));
+  const kopecks = Math.round(Math.abs(Number(value) || 0) * 100);
+  return (kopecks % 100 ? kopecksFormatter : rublesFormatter).format(kopecks / 100);
 }
 
 export function plural(count, [one, few, many]) {

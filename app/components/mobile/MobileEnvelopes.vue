@@ -10,6 +10,7 @@ const swiped = ref("");
 const busy = ref("");
 const limit = ref(PAGE);
 const showArchive = ref(false);
+const showAccountArchive = ref(false);
 const share = item => (budget.calc.balances ? Math.max(1, Math.round(item.amount / budget.calc.balances * 100)) : 0);
 
 // The newest operations first, a page at a time, still grouped by day.
@@ -51,7 +52,8 @@ async function undo(item) {
   budget.notify({
     deposit: `Пополнение отменено: −${fmt(item.amount)} ₽ из «${item.envelope}»`,
     purchase: `Покупка отменена: ${fmt(item.amount)} ₽ вернулись в «${item.envelope}»`,
-    transfer: `Перевод отменён: ${fmt(item.amount)} ₽ вернулись в «${item.envelope}»`
+    transfer: `Перевод отменён: ${fmt(item.amount)} ₽ вернулись в «${item.envelope}»`,
+    account_transfer: `Перевод отменён: ${fmt(item.amount)} ₽ вернулись на «${item.account}»`
   }[item.type]);
 }
 </script>
@@ -69,6 +71,7 @@ async function undo(item) {
           <MobileIcon name="trend" :size="14" />{{ budget.monthFlow > 0 ? '+' : '−' }}{{ fmt(budget.monthFlow) }} ₽ в {{ month.prepositional }}
         </span>
         <span class="m-chip m-chip--sm">{{ plural(budget.envelopes.length, ['конверт', 'конверта', 'конвертов']) }}</span>
+        <span v-if="budget.accounts.length" class="m-chip m-chip--sm">на {{ plural(budget.accounts.length, ['счёте', 'счетах', 'счетах']) }}</span>
       </div>
       <p class="m-panel-hint">Это уже имеющиеся деньги. Они не прибавляются к свободному остатку от будущей зарплаты.</p>
     </section>
@@ -112,6 +115,41 @@ async function undo(item) {
             <span class="m-row-meta"><MobileMoney :value="item.amount" /></span>
           </button>
           <button class="m-chip m-chip--button m-chip--sm" type="button" @click="budget.setEnvelopeArchived(item.id, false)">Вернуть</button>
+        </li>
+      </ul>
+    </template>
+
+    <div class="m-section-head">
+      <h2 class="m-h2">Мои <b>счета</b></h2>
+      <button v-if="budget.accounts.length > 1" class="m-link" type="button" @click="$emit('open', 'operation', { type: 'account_transfer' })">
+        <MobileIcon name="transfer" :size="18" />Перевести
+      </button>
+    </div>
+    <div class="m-list m-list--card">
+      <button v-for="item in budget.accounts" :key="item.id" class="m-row" type="button" :aria-label="`Счёт «${item.name}»`" @click="$emit('open', 'money-account', item)">
+        <span class="m-row-icon m-row-icon--sm" :style="{ color: item.color }"><MobileIcon :name="item.icon" /></span>
+        <span class="m-row-main">
+          <span class="m-row-title">{{ item.name }}</span>
+          <span class="m-row-meta">{{ item.kindLabel }}<template v-if="budget.accountsTotal && item.amount"> · {{ Math.max(1, Math.round(item.amount / budget.accountsTotal * 100)) }}%</template></span>
+        </span>
+        <span class="m-row-amount"><MobileMoney :value="item.amount" /></span>
+      </button>
+    </div>
+    <button class="m-add-row" type="button" @click="$emit('open', 'money-account', { isNew: true })"><MobileIcon name="plus" :size="20" />Новый счёт</button>
+
+    <template v-if="budget.archivedAccounts.length">
+      <button class="m-disclosure" type="button" :aria-expanded="showAccountArchive" @click="showAccountArchive = !showAccountArchive">
+        <span>Счета в архиве · {{ budget.archivedAccounts.length }}</span>
+        <MobileIcon :name="showAccountArchive ? 'chevron-up' : 'chevron-down'" :size="20" />
+      </button>
+      <ul v-if="showAccountArchive" class="m-list m-list--card">
+        <li v-for="item in budget.archivedAccounts" :key="item.id" class="m-row is-done">
+          <span class="m-row-icon m-row-icon--sm" :style="{ color: item.color }"><MobileIcon name="archive" :size="20" /></span>
+          <button class="m-row-main" type="button" @click="$emit('open', 'money-account', item)">
+            <span class="m-row-title">{{ item.name }}</span>
+            <span class="m-row-meta">{{ item.kindLabel }}</span>
+          </button>
+          <button class="m-chip m-chip--button m-chip--sm" type="button" @click="budget.setAccountArchived(item.id, false)">Вернуть</button>
         </li>
       </ul>
     </template>

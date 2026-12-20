@@ -6,7 +6,7 @@ import PocketBase from "pocketbase";
 
 export const COLLECTIONS = [
   "households", "users", "categories", "expenses", "expense_payments",
-  "envelopes", "operations", "goals", "workday_overrides", "invites"
+  "envelopes", "accounts", "operations", "goals", "workday_overrides", "invites"
 ];
 // Categories are fixed by the schema; everything else can change on another device.
 const LIVE_COLLECTIONS = COLLECTIONS.filter(name => name !== "categories");
@@ -53,9 +53,11 @@ export function createPocketbaseApi(baseUrl) {
     update: (name, id, data) => pb.collection(name).update(id, data),
     remove: (name, id) => pb.collection(name).delete(id),
 
-    // Operations change envelope balances on the server in one transaction.
+    // Operations change balances of envelopes and accounts on the server in one transaction.
     recordOperation: body => pb.send("/api/family/operations", { method: "POST", body }),
     undoOperation: id => pb.send(`/api/family/operations/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    // A balance typed by hand: the difference comes from an account or goes back to it.
+    setEnvelopeBalance: (id, body) => pb.send(`/api/family/envelopes/${encodeURIComponent(id)}/balance`, { method: "POST", body }),
 
     async changePassword(user, oldPassword, password) {
       await pb.collection("users").update(user.id, { oldPassword, password, passwordConfirm: password });

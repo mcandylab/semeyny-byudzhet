@@ -110,6 +110,7 @@ watch(() => budget.phase, phase => {
         <MobileExpenseSheet v-else-if="sheet === 'expense'" :data="sheetData" @close="close" @done="notify" />
         <MobileOperationSheet v-else-if="sheet === 'operation'" :data="sheetData" @close="close" @done="notify" />
         <MobileEnvelopeSheet v-else-if="sheet === 'envelope'" :data="sheetData" @close="close" @done="notify" />
+        <MobileMoneyAccountSheet v-else-if="sheet === 'money-account'" :data="sheetData" @close="close" @done="notify" />
         <MobileGoalSheet v-else-if="sheet === 'goal'" :data="sheetData" @close="close" @done="notify" />
         <MobileNoteSheet v-else-if="sheet === 'note'" @close="close" @done="notify" />
         <MobileSalarySheet v-else-if="sheet === 'salary'" @close="close" @done="notify" />

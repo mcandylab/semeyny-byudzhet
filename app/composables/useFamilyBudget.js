@@ -2,11 +2,11 @@
 // the screens read, and the actions that change records. The api is
 // createPocketbaseApi (the real app) or createDemoApi (the design pages).
 
-import { automaticWorkdays, calculate, currentPayday } from "~/utils/budget";
+import { automaticWorkdays, calculate, currentPayday, roundMoney } from "~/utils/budget";
 import { COLLECTIONS, errorMessage } from "~/utils/family-api";
 import { goalFromRecord, planFromRecords } from "~/utils/family-plan";
 import {
-  byPosition, categoryMeta, dayFromPb, dayLabel, dayToPb, monthKey, nextPosition, todayKey
+  accountKind, byPosition, categoryMeta, dayFromPb, dayLabel, dayToPb, monthKey, nextPosition, todayKey
 } from "~/utils/family";
 
 const BUDGET_KEY = Symbol("family-budget");
@@ -73,22 +73,37 @@ export function createFamilyBudget(api) {
   const archivedEnvelopes = computed(() => allEnvelopes.value.filter(item => item.archived));
   const envelopeById = computed(() => Object.fromEntries(allEnvelopes.value.map(item => [item.id, item])));
 
+  // Where the money of the envelopes lies; together the accounts hold exactly as much.
+  const allAccounts = computed(() => [...db.accounts].sort(byPosition).map(record => {
+    const kind = accountKind(record.kind);
+    return { id: record.id, name: record.name, kind: record.kind || "account", kindLabel: kind.label, amount: record.balance || 0, icon: kind.icon, color: kind.color, archived: Boolean(record.archived) };
+  }));
+  const accounts = computed(() => allAccounts.value.filter(item => !item.archived));
+  const archivedAccounts = computed(() => allAccounts.value.filter(item => item.archived));
+  const accountById = computed(() => Object.fromEntries(allAccounts.value.map(item => [item.id, item])));
+  const accountsTotal = computed(() => roundMoney(accounts.value.reduce((total, item) => total + item.amount, 0)));
+
+  const OPERATION_TYPES = ["purchase", "deposit", "transfer", "account_transfer"];
   const operations = computed(() => db.operations.map(record => {
     const envelope = envelopeById.value[record.envelope];
-    const transfer = record.type === "transfer";
+    const type = OPERATION_TYPES.includes(record.type) ? record.type : "purchase";
     return {
       id: record.id,
-      type: transfer || record.type === "deposit" ? record.type : "purchase",
+      type,
       name: record.name,
       amount: record.amount || 0,
       days: record.days || 0,
       date: dayFromPb(record.date),
       created: record.created,
-      envelopeId: record.envelope,
-      // The names the envelopes had when the operation was recorded.
-      envelope: record.envelope_name,
-      toEnvelopeId: transfer ? record.to_envelope : "",
-      toEnvelope: transfer ? record.to_envelope_name : "",
+      envelopeId: record.envelope || "",
+      // The names envelopes and accounts had when the operation was recorded.
+      envelope: record.envelope_name || "",
+      toEnvelopeId: type === "transfer" ? record.to_envelope : "",
+      toEnvelope: type === "transfer" ? record.to_envelope_name : "",
+      accountId: record.account || "",
+      account: record.account_name || "",
+      toAccountId: type === "account_transfer" ? record.to_account : "",
+      toAccount: type === "account_transfer" ? record.to_account_name : "",
       icon: envelope?.icon || "cart",
       color: envelope?.color || "var(--m-muted)"
     };
@@ -107,7 +122,7 @@ export function createFamilyBudget(api) {
   // Envelopes for one-tap purchases: the most recently used first.
   const quickEnvelopes = computed(() => {
     const lastUse = {};
-    for (const item of operations.value) lastUse[item.envelopeId] ||= item.date;
+    for (const item of operations.value) if (item.envelopeId) lastUse[item.envelopeId] ||= item.date;
     return [...envelopes.value]
       .sort((a, b) => String(lastUse[b.id] || "").localeCompare(String(lastUse[a.id] || "")))
       .slice(0, 4);
@@ -136,9 +151,9 @@ export function createFamilyBudget(api) {
   });
 
   // Deposits minus purchases in the selected month; transfers keep the total as it is.
-  const monthFlow = computed(() => operations.value
-    .filter(item => item.date.startsWith(month.value) && item.type !== "transfer")
-    .reduce((total, item) => total + (item.type === "deposit" ? item.amount : -item.amount), 0));
+  const monthFlow = computed(() => roundMoney(operations.value
+    .filter(item => item.date.startsWith(month.value) && (item.type === "purchase" || item.type === "deposit"))
+    .reduce((total, item) => total + (item.type === "deposit" ? item.amount : -item.amount), 0)));
 
   const members = computed(() => [...db.users].sort((a, b) => (
     (a.role === "owner" ? 0 : 1) - (b.role === "owner" ? 0 : 1) || String(a.created).localeCompare(String(b.created))
@@ -148,7 +163,7 @@ export function createFamilyBudget(api) {
     return db.invites.filter(item => !item.used_by && item.expires_at > now).sort((a, b) => String(b.created).localeCompare(String(a.created)));
   });
 
-  const lastChange = computed(() => ["households", "expenses", "expense_payments", "envelopes", "operations", "goals", "workday_overrides"]
+  const lastChange = computed(() => ["households", "expenses", "expense_payments", "envelopes", "accounts", "operations", "goals", "workday_overrides"]
     .flatMap(name => db[name].map(record => record.updated || record.created || ""))
     .sort()
     .pop() || "");
@@ -377,16 +392,30 @@ export function createFamilyBudget(api) {
     }, "Не удалось удалить расход");
   }
 
+  // The server answers a change of money with every envelope and account it touched.
+  function putMoved({ envelope, toEnvelope, account, toAccount, operation }) {
+    for (const record of [envelope, toEnvelope]) if (record) put("envelopes", record);
+    for (const record of [account, toAccount]) if (record) put("accounts", record);
+    if (operation) put("operations", operation);
+  }
+
+  // `amount` is the balance typed by hand (left out when it did not change);
+  // the difference comes from `account` or goes back to it.
   function saveEnvelope(form) {
     return run(async () => {
       const data = {
         name: form.name.trim() || "Конверт",
-        category: idByCode.value[form.category] || idByCode.value.other,
-        balance: form.amount
+        category: idByCode.value[form.category] || idByCode.value.other
       };
-      put("envelopes", form.id
+      const record = form.id
         ? await api.update("envelopes", form.id, data)
-        : await api.create("envelopes", { ...data, household: householdId(), archived: false, position: nextPosition(db.envelopes) }));
+        : await api.create("envelopes", { ...data, household: householdId(), archived: false, position: nextPosition(db.envelopes) });
+      put("envelopes", record);
+      // If the balance fails, saving again updates this envelope instead of making another.
+      form.id = record.id;
+      if (form.amount !== undefined && form.amount !== (record.balance || 0)) {
+        putMoved(await api.setEnvelopeBalance(record.id, { balance: form.amount, account: form.account }));
+      }
     });
   }
 
@@ -394,29 +423,46 @@ export function createFamilyBudget(api) {
     return run(async () => put("envelopes", await api.update("envelopes", id, { archived })));
   }
 
-  function recordOperation(form) {
-    const transfer = form.type === "transfer";
+  // A new balance typed by hand moves the difference from `counterpart` (or to it)
+  // as a transfer between accounts, so it stays in the history.
+  function saveAccount(form) {
     return run(async () => {
-      const { operation, envelope, toEnvelope } = await api.recordOperation({
-        envelope: form.envelope,
-        ...(transfer ? { to_envelope: form.toEnvelope } : {}),
-        type: form.type,
-        name: form.name.trim(),
-        amount: form.amount,
-        days: form.type === "purchase" ? form.days : 0,
-        date: form.date
-      });
-      put("envelopes", envelope);
-      if (toEnvelope) put("envelopes", toEnvelope);
-      put("operations", operation);
-    }, transfer ? "Не удалось перевести деньги" : "Не удалось записать операцию");
+      const data = { name: form.name.trim() || "Счёт", kind: form.kind };
+      const record = form.id
+        ? await api.update("accounts", form.id, data)
+        : await api.create("accounts", { ...data, household: householdId(), archived: false, position: nextPosition(db.accounts) });
+      put("accounts", record);
+      form.id = record.id;
+      const change = roundMoney((form.amount ?? record.balance) - (record.balance || 0));
+      if (!change) return;
+      putMoved(await api.recordOperation({
+        type: "account_transfer",
+        account: change > 0 ? form.counterpart : record.id,
+        to_account: change > 0 ? record.id : form.counterpart,
+        name: "",
+        amount: Math.abs(change),
+        days: 0,
+        date: todayKey()
+      }));
+    });
+  }
+
+  function setAccountArchived(id, archived) {
+    return run(async () => put("accounts", await api.update("accounts", id, { archived })));
+  }
+
+  function recordOperation(form) {
+    const transfer = form.type === "transfer" || form.type === "account_transfer";
+    const body = { type: form.type, name: form.name.trim(), amount: form.amount, days: form.type === "purchase" ? form.days : 0, date: form.date };
+    if (form.type === "account_transfer") Object.assign(body, { account: form.account, to_account: form.toAccount });
+    else if (form.type === "transfer") Object.assign(body, { envelope: form.envelope, to_envelope: form.toEnvelope });
+    else Object.assign(body, { envelope: form.envelope, account: form.account });
+    return run(async () => putMoved(await api.recordOperation(body)), transfer ? "Не удалось перевести деньги" : "Не удалось записать операцию");
   }
 
   function undoOperation(id) {
     return run(async () => {
-      const { envelope, toEnvelope } = await api.undoOperation(id);
-      put("envelopes", envelope);
-      if (toEnvelope) put("envelopes", toEnvelope);
+      putMoved(await api.undoOperation(id));
       drop("operations", id);
     }, "Не удалось отменить операцию");
   }
@@ -502,6 +548,8 @@ export function createFamilyBudget(api) {
       goals: allGoals.value.map(({ closedAt, ...goal }) => goal),
       // The old app knows only purchases and deposits: a transfer becomes both.
       purchases: [...db.operations]
+        // Accounts are unknown there; a transfer between them leaves envelopes as they are.
+        .filter(record => record.type !== "account_transfer")
         .sort((a, b) => String(a.created).localeCompare(String(b.created)))
         .flatMap(record => {
           const entry = {
@@ -522,11 +570,13 @@ export function createFamilyBudget(api) {
   return reactive({
     demo: Boolean(api.demo),
     db, user, phase, loadError, online, saving, status, month, toast,
-    household, isOwner, expenses, envelopes, archivedEnvelopes, envelopeById, operations, operationGroups,
+    household, isOwner, expenses, envelopes, archivedEnvelopes, envelopeById,
+    accounts, archivedAccounts, accountById, accountsTotal, operations, operationGroups,
     quickEnvelopes, goals, closedGoals, calc, current, autoWorkdays, workdaysManual, categoryTotals, monthFlow,
     members, invites, lastChange,
     attach, detach, start, login, join, logout, notify, backup,
     updateHousehold, saveWorkdays, togglePaid, saveExpense, deleteExpense, saveEnvelope, setEnvelopeArchived,
+    saveAccount, setAccountArchived,
     recordOperation, undoOperation, saveGoal, setGoalClosed, deleteGoal,
     createInvite, deleteInvite, removeMember, renameMe, changePassword
   });

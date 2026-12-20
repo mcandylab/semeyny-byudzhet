@@ -24,6 +24,8 @@ const ICONS = {
   dots: '<circle cx="5.5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.4" fill="currentColor" stroke="none"/>',
   home: '<path d="M4 10.5 12 4l8 6.5V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M9.5 20v-5.5h5V20"/>',
   card: '<rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="M3 10h18M7 15h3"/>',
+  cash: '<rect x="2.5" y="6.5" width="19" height="11" rx="2"/><circle cx="12" cy="12" r="2.6"/><path d="M6 9.5v5M18 9.5v5"/>',
+  bank: '<path d="M3.5 9 12 4l8.5 5"/><path d="M5.5 10v7M10 10v7M14 10v7M18.5 10v7M3.5 20h17"/>',
   car: '<path d="M5.5 11.5 7.2 7.3A2 2 0 0 1 9 6h6a2 2 0 0 1 1.8 1.3l1.7 4.2"/><rect x="3.5" y="11.5" width="17" height="5.5" rx="1.5"/><path d="M6 17v2M18 17v2"/><circle cx="7.5" cy="14.2" r=".9" fill="currentColor" stroke="none"/><circle cx="16.5" cy="14.2" r=".9" fill="currentColor" stroke="none"/>',
   star: '<path d="m12 3.8 2.4 5 5.5.7-4 3.8 1 5.4L12 16l-4.9 2.7 1-5.4-4-3.8 5.5-.7z"/>',
   cart: '<path d="M3.5 4.5h2l2.2 10.2a1.5 1.5 0 0 0 1.5 1.2h7.6a1.5 1.5 0 0 0 1.5-1.1l1.6-6.3H6.4"/><circle cx="9.5" cy="19.5" r="1.2"/><circle cx="17" cy="19.5" r="1.2"/>',

@@ -28,6 +28,11 @@ export function pad(number) {
   return String(number).padStart(2, "0");
 }
 
+// Money is kept to kopecks. Sums of fractions drift (0.1 + 0.2), so totals are rounded back.
+export function roundMoney(value) {
+  return Math.round((Number(value) || 0) * 100) / 100;
+}
+
 export function dateKey(date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
@@ -131,11 +136,11 @@ function adjustedPayday(date) {
 }
 
 function sumItems(items) {
-  return items.reduce((total, item) => total + (Number(item.amount) || 0), 0);
+  return roundMoney(items.reduce((total, item) => total + (Number(item.amount) || 0), 0));
 }
 
 function sumPlanned(goals) {
-  return goals.reduce((total, goal) => total + goal.planned, 0);
+  return roundMoney(goals.reduce((total, goal) => total + goal.planned, 0));
 }
 
 function foodCalculation(payday, expenses, year, monthNumber) {
@@ -147,7 +152,7 @@ function foodCalculation(payday, expenses, year, monthNumber) {
   return {
     foodBudget: budget,
     foodDays: days,
-    foodDaily: days ? Math.round(budget / days) : 0,
+    foodDaily: days ? roundMoney(budget / days) : 0,
     foodPeriod: payday === 5 ? `6–20 ${nextMonthName}` : `21 ${MONTHS_GENITIVE[monthNumber - 1]}–5 ${nextMonthName}`
   };
 }
@@ -163,14 +168,15 @@ export function calculate(state) {
   const workdays = getWorkdays(state, state.month);
   const salary = Number(state.settings.salary) || 0;
   const titheRate = Number(state.settings.titheRate) || 0;
-  const firstSalary = workdays.total ? Math.round(salary / workdays.total * workdays.first) : 0;
-  const secondSalary = workdays.total ? Math.round(salary / workdays.total * workdays.second) : 0;
+  // The second half gets what the first leaves, so the halves always add up to the salary.
+  const firstSalary = workdays.total ? roundMoney(salary / workdays.total * workdays.first) : 0;
+  const secondSalary = workdays.total ? roundMoney(salary - firstSalary) : 0;
   const expenses5 = state.expenses.filter(item => item.payday === 5);
   const expenses20 = state.expenses.filter(item => item.payday === 20);
   const expenseSum5 = sumItems(expenses5);
   const expenseSum20 = sumItems(expenses20);
-  const tithe5 = Math.round(secondSalary * titheRate / 100);
-  const tithe20 = Math.round(firstSalary * titheRate / 100);
+  const tithe5 = roundMoney(secondSalary * titheRate / 100);
+  const tithe20 = roundMoney(firstSalary * titheRate / 100);
   const date5 = new Date(year, monthNumber, 5);
   const date20 = new Date(year, monthNumber - 1, 20);
   const pay5 = adjustedPayday(date5);
@@ -180,23 +186,23 @@ export function calculate(state) {
   const activeGoals = state.goals.filter(goal => !goal.closed);
   const goals5 = state.goals.filter(goal => goal.payday === 5 && (!goal.closed || closedWithin(goal, pay5, next5)));
   const goals20 = state.goals.filter(goal => goal.payday === 20 && (!goal.closed || closedWithin(goal, pay20, next20)));
-  const goalTarget = activeGoals.reduce((total, goal) => total + goal.target, 0);
-  const goalSaved = state.goals.reduce((total, goal) => total + goal.saved, 0);
-  const goalAllocated = activeGoals.reduce((total, goal) => total + goal.planned, 0);
+  const goalTarget = roundMoney(activeGoals.reduce((total, goal) => total + goal.target, 0));
+  const goalSaved = roundMoney(state.goals.reduce((total, goal) => total + goal.saved, 0));
+  const goalAllocated = sumPlanned(activeGoals);
   const goalAllocated5 = sumPlanned(goals5);
   const goalAllocated20 = sumPlanned(goals20);
   const goalClosed = sumPlanned([...goals5, ...goals20].filter(goal => goal.closed));
-  const goalWithoutPayday = activeGoals.filter(goal => !goal.payday).reduce((total, goal) => total + goal.planned, 0);
-  const goalRemaining = activeGoals.reduce((total, goal) => total + Math.max(0, goal.target - goal.saved - goal.planned), 0);
-  const free = firstSalary + secondSalary - expenseSum5 - expenseSum20 - tithe5 - tithe20;
+  const goalWithoutPayday = sumPlanned(activeGoals.filter(goal => !goal.payday));
+  const goalRemaining = roundMoney(activeGoals.reduce((total, goal) => total + Math.max(0, goal.target - goal.saved - goal.planned), 0));
+  const free = roundMoney(firstSalary + secondSalary - expenseSum5 - expenseSum20 - tithe5 - tithe20);
   const food5 = foodCalculation(5, expenses5, year, monthNumber);
   const food20 = foodCalculation(20, expenses20, year, monthNumber);
   return {
     workdays,
-    salary: firstSalary + secondSalary,
+    salary: roundMoney(firstSalary + secondSalary),
     balances: sumItems(state.balances),
-    expenses: expenseSum5 + expenseSum20,
-    tithe: tithe5 + tithe20,
+    expenses: roundMoney(expenseSum5 + expenseSum20),
+    tithe: roundMoney(tithe5 + tithe20),
     free,
     goalTarget,
     goalCount: activeGoals.length,
@@ -208,17 +214,17 @@ export function calculate(state) {
     goalClosed,
     goalWithoutPayday,
     goalRemaining,
-    unassigned: free - goalAllocated - goalClosed,
+    unassigned: roundMoney(free - goalAllocated - goalClosed),
     p5: {
       payday: 5,
       salary: secondSalary,
       days: workdays.second,
       expenses: expenseSum5,
       tithe: tithe5,
-      free: secondSalary - expenseSum5 - tithe5,
+      free: roundMoney(secondSalary - expenseSum5 - tithe5),
       goalAllocated: goalAllocated5,
       goals: goals5,
-      afterGoals: secondSalary - expenseSum5 - tithe5 - goalAllocated5,
+      afterGoals: roundMoney(secondSalary - expenseSum5 - tithe5 - goalAllocated5),
       date: pay5,
       nominalDate: date5,
       period: `16–${workdays.days} ${MONTHS_GENITIVE[monthNumber - 1]}`,
@@ -230,10 +236,10 @@ export function calculate(state) {
       days: workdays.first,
       expenses: expenseSum20,
       tithe: tithe20,
-      free: firstSalary - expenseSum20 - tithe20,
+      free: roundMoney(firstSalary - expenseSum20 - tithe20),
       goalAllocated: goalAllocated20,
       goals: goals20,
-      afterGoals: firstSalary - expenseSum20 - tithe20 - goalAllocated20,
+      afterGoals: roundMoney(firstSalary - expenseSum20 - tithe20 - goalAllocated20),
       date: pay20,
       nominalDate: date20,
       period: `1–15 ${MONTHS_GENITIVE[monthNumber - 1]}`,

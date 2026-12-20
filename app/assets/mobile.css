@@ -123,6 +123,8 @@ html.m-gallery-html body { background: #ebebeb; }
 :where(.m-app) :is(h1, h2, h3, p, ul, dl, dd, figure) { margin: 0; padding: 0; }
 :where(.m-app) ul { list-style: none; }
 .m-app :focus-visible { outline: 2px solid var(--m-cyan-text); outline-offset: 2px; }
+/* Text fields show focus with their own purple border, so no second ring over it. */
+.m-app :is(.m-input, .m-chip-input, .m-amount-input input, .m-autosize input):focus-visible { outline: none; }
 .m-app button:disabled { opacity: .45; cursor: default; }
 .m-icon { display: block; flex: none; }
 .m-faint { color: var(--m-faint); }
@@ -152,6 +154,8 @@ html.m-gallery-html body { background: #ebebeb; }
 .m-money { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .m-money-sign { margin-right: .06em; }
 .m-money-cur { margin-left: .14em; font-size: .62em; font-weight: 600; opacity: .55; }
+/* Kopecks: as small as the ruble sign in big sums, never under 12px in small ones. */
+.m-money-kop { font-size: max(.62em, min(1em, 12px)); }
 
 /* ---------- Верхняя панель ---------- */
 .m-top { display: flex; align-items: center; gap: 12px; min-height: 52px; margin-bottom: 24px; }
@@ -294,6 +298,8 @@ html.m-gallery-html body { background: #ebebeb; }
   font-size: 14px; font-weight: 600; text-align: center; transition: background .2s, color .2s;
 }
 .m-segment button.on { color: #fff; background: var(--m-purple); }
+.m-segment--sm button { min-height: 38px; font-size: 13px; }
+.m-segment + .m-segment--sm { margin-top: -8px; }
 
 .m-btn {
   display: inline-flex; flex: 1; align-items: center; justify-content: center; gap: 8px; min-height: 56px; padding: 0 20px;
@@ -515,6 +521,8 @@ html.m-gallery-html body { background: #ebebeb; }
 }
 .m-cat .m-icon { color: var(--c); }
 .m-cat.on { border-color: var(--m-purple); background: var(--m-purple-soft); }
+.m-kinds { display: flex; gap: 8px; }
+.m-kinds .m-cat { flex: 1; justify-content: center; min-height: 46px; padding: 0 10px; }
 
 .m-switch-row { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-radius: 18px; background: var(--m-field); cursor: pointer; }
 .m-switch-row > span { display: grid; flex: 1; gap: 2px; }
@@ -577,7 +585,6 @@ html.m-gallery-html body { background: #ebebeb; }
 .m-autosize { display: inline-grid; min-width: 1ch; max-width: 100%; }
 .m-autosize::after { content: attr(data-value); visibility: hidden; white-space: pre; grid-area: 1 / 1; }
 .m-big-stepper:focus-within { box-shadow: inset 0 0 0 1px var(--m-purple); }
-.m-app .m-autosize input { outline: 0; }
 .m-autosize input { grid-area: 1 / 1; width: 100%; min-width: 0; padding: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; letter-spacing: inherit; text-align: center; }
 .m-quick { display: flex; flex-wrap: wrap; gap: 8px; }
 .m-sheet-links { display: grid; gap: 4px; padding-top: 4px; }

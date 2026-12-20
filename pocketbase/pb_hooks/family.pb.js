@@ -39,8 +39,10 @@ onRecordCreateRequest((e) => {
 }, "invites");
 
 // Operations move money, so they change only through these routes: the operation
-// and the envelope balances are saved together (see recordOperation in family_lib.js).
-// The collection itself is read-only for the app (pb_migrations/1795806002_family_operations.js).
+// and the balances of envelopes and accounts are saved together (see recordOperation
+// in family_lib.js). The collection itself is read-only for the app
+// (pb_migrations/1795806002_family_operations.js), and so are balances
+// (pb_migrations/1795806005_family_accounts.js).
 routerAdd("POST", "/api/family/operations", (e) => {
   const family = require(`${__hooks}/family_lib.js`);
   return e.json(200, family.recordOperation(e.app, e.auth, e.requestInfo().body || {}));
@@ -50,6 +52,19 @@ routerAdd("DELETE", "/api/family/operations/{id}", (e) => {
   const family = require(`${__hooks}/family_lib.js`);
   return e.json(200, family.undoOperation(e.app, e.auth, e.request.pathValue("id")));
 }, $apis.requireAuth("users"));
+
+// The balance of an envelope set by hand, with the difference taken from an account or returned to it.
+routerAdd("POST", "/api/family/envelopes/{id}/balance", (e) => {
+  const family = require(`${__hooks}/family_lib.js`);
+  return e.json(200, family.setEnvelopeBalance(e.app, e.auth, e.request.pathValue("id"), e.requestInfo().body || {}));
+}, $apis.requireAuth("users"), $apis.bodyLimit(16 * 1024));
+
+// Operations keep their envelope and account: those with history are archived, not deleted.
+onRecordDelete((e) => {
+  const family = require(`${__hooks}/family_lib.js`);
+  family.refuseDeleteWithHistory(e.app, e.record);
+  e.next();
+}, "envelopes", "accounts");
 
 function familyCommand(use, short, run) {
   const command = new Command({ use, short, run });

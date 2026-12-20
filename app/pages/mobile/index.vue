@@ -27,9 +27,10 @@ const groups = [
     { title: "Расход", note: "Сумма, категория, выплата и отметка об оплате", screen: "payday", sheet: "expense" }
   ] },
   { title: "Конверты", frames: [
-    { title: "Конверты и история", note: "Остатки, распределение и отмена операции свайпом", screen: "envelopes" },
-    { title: "Новая операция", note: "Покупка или пополнение с цифровой клавиатурой", screen: "envelopes", sheet: "operation" },
-    { title: "Конверт", note: "Название, категория, остаток и архив", screen: "envelopes", sheet: "envelope" }
+    { title: "Конверты и история", note: "Остатки, счета, где лежат деньги, и отмена операции свайпом", screen: "envelopes" },
+    { title: "Новая операция", note: "Покупка, пополнение или перевод: конверт и счёт, цифровая клавиатура", screen: "envelopes", sheet: "operation" },
+    { title: "Конверт", note: "Название, категория, остаток и архив", screen: "envelopes", sheet: "envelope" },
+    { title: "Счёт", note: "Карта, наличные или банковский счёт: название и остаток", screen: "envelopes", sheet: "money-account" }
   ] },
   { title: "Цели", frames: [
     { title: "Цели", note: "Сколько собрано и сколько откладываем в этом месяце", screen: "goals" },

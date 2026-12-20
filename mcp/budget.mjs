@@ -4,11 +4,11 @@
 
 import PocketBase from "pocketbase";
 import { calculate, currentPayday, dateKey } from "../app/utils/budget.js";
-import { CATEGORY_META } from "../app/utils/family.js";
+import { CATEGORY_META, accountKind } from "../app/utils/family.js";
 import { planFromRecords } from "../app/utils/family-plan.js";
 
 const PLAN_COLLECTIONS = ["households", "categories", "expenses", "envelopes", "goals", "workday_overrides"];
-const TYPE_LABELS = { purchase: "покупка", deposit: "пополнение", transfer: "перевод" };
+const TYPE_LABELS = { purchase: "покупка", deposit: "пополнение", transfer: "перевод между конвертами", account_transfer: "перевод между счетами" };
 
 // A message for the agent; hooks already answer in Russian.
 export class BudgetError extends Error {}
@@ -79,6 +79,14 @@ export function createBudget({ url, username, password, timeZone }) {
     ...(record.archived ? { archived: true } : {})
   });
 
+  const accountOut = record => ({
+    id: record.id,
+    name: record.name,
+    balance: record.balance || 0,
+    kind: accountKind(record.kind).label.toLowerCase(),
+    ...(record.archived ? { archived: true } : {})
+  });
+
   const operationOut = record => ({
     id: record.id,
     date: day(record.date),
@@ -86,22 +94,24 @@ export function createBudget({ url, username, password, timeZone }) {
     typeLabel: TYPE_LABELS[record.type] || record.type,
     name: record.name,
     amount: record.amount || 0,
-    envelope: record.envelope_name,
+    ...(record.envelope_name ? { envelope: record.envelope_name } : {}),
     ...(record.type === "transfer" ? { toEnvelope: record.to_envelope_name } : {}),
+    ...(record.account_name ? { account: record.account_name } : {}),
+    ...(record.type === "account_transfer" ? { toAccount: record.to_account_name } : {}),
     ...(record.type === "purchase" && record.days ? { days: record.days } : {}),
     author: record.expand?.created_by?.name || "",
     byAgent: record.created_by === me()?.id,
     recordedAt: record.created
   });
 
-  // An envelope by id or by name: the exact name first, then the only one containing the text.
-  async function findEnvelope(text, purpose = "") {
+  // A record by id or by name: the exact name first, then the only one containing the text.
+  async function findByName(collection, text, { what, many, purpose = "" }) {
     const query = String(text || "").trim();
-    if (!query) throw new BudgetError(`Укажите конверт${purpose ? ` ${purpose}` : ""}`);
-    const envelopes = await pb.collection("envelopes").getFullList({ batch: 500, sort: "position,created" });
-    const active = envelopes.filter(item => !item.archived);
+    if (!query) throw new BudgetError(`Укажите ${what}${purpose ? ` ${purpose}` : ""}`);
+    const records = await pb.collection(collection).getFullList({ batch: 500, sort: "position,created" });
+    const active = records.filter(item => !item.archived);
     const lower = query.toLowerCase();
-    const byId = envelopes.find(item => item.id === query);
+    const byId = records.find(item => item.id === query);
     if (byId) return byId;
     const exact = active.filter(item => item.name.trim().toLowerCase() === lower);
     if (exact.length === 1) return exact[0];
@@ -109,15 +119,28 @@ export function createBudget({ url, username, password, timeZone }) {
     if (exact.length === 0 && partial.length === 1) return partial[0];
     const names = (exact.length > 1 ? exact : partial.length > 1 ? partial : active).map(item => `«${item.name}»`).join(", ");
     throw new BudgetError(exact.length > 1 || partial.length > 1
-      ? `Под «${query}» подходят несколько конвертов: ${names}. Уточните название`
-      : `Конверт «${query}» не найден. Есть: ${names}`);
+      ? `Под «${query}» подходят несколько ${many}: ${names}. Уточните название`
+      : `${what[0].toUpperCase()}${what.slice(1)} «${query}» не найден. Есть: ${names}`);
   }
+
+  const findEnvelope = (text, purpose) => findByName("envelopes", text, { what: "конверт", many: "конвертов", purpose });
+  const findAccount = (text, purpose) => findByName("accounts", text, { what: "счёт", many: "счетов", purpose });
+
+  // What changed after an operation: new balances of envelopes and accounts.
+  const balancesOut = result => [
+    ...[result.envelope, result.toEnvelope].filter(Boolean).map(item => ({ envelope: item.name, balance: item.balance })),
+    ...[result.account, result.toAccount].filter(Boolean).map(item => ({ account: item.name, balance: item.balance }))
+  ];
 
   return {
     today,
 
     summary: ({ date } = {}) => call(async () => {
-      const records = await loadPlanRecords();
+      const [records, accounts] = await Promise.all([
+        loadPlanRecords(),
+        pb.collection("accounts").getFullList({ batch: 500, sort: "position,created" })
+      ]);
+      records.accounts = accounts;
       const plan = planFromRecords(records);
       const at = date || today();
       const payday = currentPayday(plan, at);
@@ -145,7 +168,8 @@ export function createBudget({ url, username, password, timeZone }) {
         envelopes: {
           total: round2(plan.balances.reduce((total, item) => total + item.amount, 0)),
           count: plan.balances.length
-        }
+        },
+        accounts: records.accounts.filter(item => !item.archived).map(item => ({ name: item.name, balance: item.balance || 0 }))
       };
     }),
 
@@ -180,13 +204,27 @@ export function createBudget({ url, username, password, timeZone }) {
       };
     }),
 
-    operations: ({ envelope, type, from, to, search, limit = 30 } = {}) => call(async () => {
+    accounts: ({ includeArchived = false } = {}) => call(async () => {
+      const accounts = await pb.collection("accounts").getFullList({ batch: 500, sort: "position,created" });
+      const list = accounts.filter(item => includeArchived || !item.archived).map(accountOut);
+      return {
+        total: round2(list.filter(item => !item.archived).reduce((total, item) => total + item.balance, 0)),
+        accounts: list
+      };
+    }),
+
+    operations: ({ envelope, account, type, from, to, search, limit = 30 } = {}) => call(async () => {
       const filters = [];
       const params = {};
       if (envelope) {
         const found = await findEnvelope(envelope);
         filters.push("(envelope = {:envelope} || to_envelope = {:envelope})");
         params.envelope = found.id;
+      }
+      if (account) {
+        const found = await findAccount(account);
+        filters.push("(account = {:account} || to_account = {:account})");
+        params.account = found.id;
       }
       if (type) { filters.push("type = {:type}"); params.type = type; }
       if (from) { filters.push("date >= {:from}"); params.from = `${from} 00:00:00.000Z`; }
@@ -236,24 +274,23 @@ export function createBudget({ url, username, password, timeZone }) {
       };
     }),
 
-    record: ({ type, envelope, toEnvelope, amount, name, date, days }) => call(async () => {
-      const from = await findEnvelope(envelope, type === "transfer" ? "откуда переводить" : "");
-      const target = type === "transfer" ? await findEnvelope(toEnvelope, "куда переводить") : null;
-      const result = await pb.send("/api/family/operations", {
-        method: "POST",
-        body: {
-          type,
-          envelope: from.id,
-          ...(target ? { to_envelope: target.id } : {}),
-          amount,
-          name: name || "",
-          days: type === "purchase" ? days || 0 : 0,
-          date: date || today()
-        }
-      });
+    record: ({ type, envelope, toEnvelope, account, toAccount, amount, name, date, days }) => call(async () => {
+      const body = { type, amount, name: name || "", days: type === "purchase" ? days || 0 : 0, date: date || today() };
+      if (type === "account_transfer") {
+        body.account = (await findAccount(account, "откуда переводить")).id;
+        body.to_account = (await findAccount(toAccount, "куда переводить")).id;
+      } else if (type === "transfer") {
+        body.envelope = (await findEnvelope(envelope, "откуда переводить")).id;
+        body.to_envelope = (await findEnvelope(toEnvelope, "куда переводить")).id;
+      } else {
+        body.envelope = (await findEnvelope(envelope)).id;
+        // Without an account the server takes the main one, the first in list_accounts.
+        if (account) body.account = (await findAccount(account)).id;
+      }
+      const result = await pb.send("/api/family/operations", { method: "POST", body });
       return {
         recorded: operationOut({ ...result.operation, expand: { created_by: me() } }),
-        balances: [result.envelope, result.toEnvelope].filter(Boolean).map(item => ({ envelope: item.name, balance: item.balance }))
+        balances: balancesOut(result)
       };
     }),
 
@@ -268,7 +305,7 @@ export function createBudget({ url, username, password, timeZone }) {
       const result = await pb.send(`/api/family/operations/${encodeURIComponent(id)}`, { method: "DELETE" });
       return {
         undone: operationOut(operation),
-        balances: [result.envelope, result.toEnvelope].filter(Boolean).map(item => ({ envelope: item.name, balance: item.balance }))
+        balances: balancesOut(result)
       };
     })
   };

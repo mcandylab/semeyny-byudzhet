@@ -45,16 +45,27 @@ function snapshot() {
   const envelopes = rows([
     { id: "demoenvelope001", name: "Подушка", balance: 182000, category: "plans" },
     { id: "demoenvelope002", name: "Отпуск", balance: 96000, category: "personal" },
-    { id: "demoenvelope003", name: "Еда", balance: 12450, category: "food" },
+    { id: "demoenvelope003", name: "Еда", balance: 12450.6, category: "food" },
     { id: "demoenvelope004", name: "Подарки", balance: 7000, category: "obligations" },
     { id: "demoenvelope005", name: "Детям", balance: 5200, category: "family" },
     { id: "demoenvelope006", name: "Бензин", balance: 3800, category: "auto" }
   ], item => ({ ...item, archived: false, category: `cat_${item.category}` }));
 
-  const operation = (id, envelope, type, name, amount, days, ago) => {
+  // Together the accounts hold what the envelopes hold: 306 450 ₽.
+  const accounts = rows([
+    { id: "demoaccount0001", name: "Зарплатная карта *4417", kind: "card", balance: 120450.6 },
+    { id: "demoaccount0002", name: "Накопительный счёт", kind: "account", balance: 175000 },
+    { id: "demoaccount0003", name: "Наличные", kind: "cash", balance: 11000 }
+  ], item => ({ ...item, archived: false }));
+
+  const operation = (id, envelope, account, type, name, amount, days, ago) => {
     const target = envelopes.find(item => item.id === envelope);
+    const source = accounts.find(item => item.id === account);
     const created = new Date(Date.now() - ago * 86400000 - Number(id.slice(-2)) * 60000);
-    return { id, envelope, envelope_name: target.name, type, name, amount, days, date: daysAgo(ago), created_by: "demouserowner01", created: stamp(created), updated: stamp(created) };
+    return {
+      id, envelope, envelope_name: target.name, account, account_name: source.name, type, name, amount, days,
+      date: daysAgo(ago), created_by: "demouserowner01", created: stamp(created), updated: stamp(created)
+    };
   };
 
   return {
@@ -67,13 +78,14 @@ function snapshot() {
     expenses,
     expense_payments: ["demoexpense0001", "demoexpense0002", "demoexpense0003", "demoexpense0006"].map((expense, index) => ({ id: `demopayment000${index}`, expense, month, created: stamp() })),
     envelopes,
+    accounts,
     operations: [
-      operation("demooperation01", "demoenvelope003", "purchase", "Продукты", 2340, 2, 0),
-      operation("demooperation02", "demoenvelope004", "deposit", "Пополнение", 5000, 0, 1),
-      operation("demooperation03", "demoenvelope006", "purchase", "Бензин", 2200, 0, 1),
-      operation("demooperation04", "demoenvelope003", "purchase", "Продукты", 1870, 1, 3),
-      operation("demooperation05", "demoenvelope005", "purchase", "Аптека", 940, 0, 3),
-      operation("demooperation06", "demoenvelope003", "deposit", "Пополнение", 18000, 0, 7)
+      operation("demooperation01", "demoenvelope003", "demoaccount0001", "purchase", "Продукты", 2339.4, 2, 0),
+      operation("demooperation02", "demoenvelope004", "demoaccount0001", "deposit", "Пополнение", 5000, 0, 1),
+      operation("demooperation03", "demoenvelope006", "demoaccount0003", "purchase", "Бензин", 2200, 0, 1),
+      operation("demooperation04", "demoenvelope003", "demoaccount0001", "purchase", "Продукты", 1870, 1, 3),
+      operation("demooperation05", "demoenvelope005", "demoaccount0003", "purchase", "Аптека", 939.9, 0, 3),
+      operation("demooperation06", "demoenvelope003", "demoaccount0001", "deposit", "Пополнение", 18000, 0, 7)
     ],
     goals: rows([
       { id: "demogoal0000001", name: "Отпуск на море", target: 220000, saved: 96000, planned: 15000, payday: "20", due_date: "2027-06-01" },
@@ -127,49 +139,90 @@ export function createDemoApi({ signedIn = true } = {}) {
     },
     async remove(name, id) {
       find(name, id);
-      if (name === "envelopes" && db.operations.some(item => item.envelope === id)) fail("У конверта есть операции, его можно только убрать в архив");
+      if (name === "envelopes" && db.operations.some(item => item.envelope === id || item.to_envelope === id)) fail("У конверта есть операции, его можно только убрать в архив");
       db[name] = db[name].filter(record => record.id !== id);
       if (name === "expenses") db.expense_payments = db.expense_payments.filter(record => record.expense !== id);
     },
 
+    // The same rules as pb_hooks/family_lib.js: envelopes and accounts move together.
     async recordOperation(body) {
-      const envelope = find("envelopes", body.envelope);
-      const deposit = body.type === "deposit";
-      const transfer = body.type === "transfer";
-      const toEnvelope = transfer ? find("envelopes", body.to_envelope) : null;
-      if (toEnvelope === envelope) fail("Выберите другой конверт, куда переводить");
-      if (!deposit && body.amount > envelope.balance) fail(`В конверте «${envelope.name}» недостаточно денег`);
-      envelope.balance += deposit ? body.amount : -body.amount;
-      envelope.updated = stamp();
-      if (toEnvelope) {
-        toEnvelope.balance += body.amount;
-        toEnvelope.updated = stamp();
+      const move = (record, change, what) => {
+        if (change < 0 && -change > record.balance) fail(`${what} «${record.name}» недостаточно денег`);
+        record.balance = Math.round((record.balance + change) * 100) / 100;
+        record.updated = stamp();
+      };
+      const firstAccount = () => db.accounts.find(item => !item.archived) || fail("Сначала добавьте счёт");
+      const parts = {};
+      if (body.type === "account_transfer") {
+        parts.account = find("accounts", body.account);
+        parts.toAccount = find("accounts", body.to_account);
+        if (parts.toAccount === parts.account) fail("Выберите другой счёт, куда переводить");
+        move(parts.account, -body.amount, "На счёте");
+        move(parts.toAccount, body.amount);
+      } else if (body.type === "transfer") {
+        parts.envelope = find("envelopes", body.envelope);
+        parts.toEnvelope = find("envelopes", body.to_envelope);
+        if (parts.toEnvelope === parts.envelope) fail("Выберите другой конверт, куда переводить");
+        move(parts.envelope, -body.amount, "В конверте");
+        move(parts.toEnvelope, body.amount);
+      } else {
+        parts.envelope = find("envelopes", body.envelope);
+        parts.account = body.account ? find("accounts", body.account) : firstAccount();
+        const change = body.type === "deposit" ? body.amount : -body.amount;
+        if (change < 0 && -change > parts.account.balance) fail(`На счёте «${parts.account.name}» недостаточно денег`);
+        move(parts.envelope, change, "В конверте");
+        move(parts.account, change, "На счёте");
       }
-      const operation = {
-        id: newId(), envelope: envelope.id, envelope_name: envelope.name, type: body.type, amount: body.amount,
-        name: body.name || (transfer ? "Перевод" : deposit ? "Пополнение" : "Покупка"), days: body.type === "purchase" ? body.days : 0,
-        ...(toEnvelope ? { to_envelope: toEnvelope.id, to_envelope_name: toEnvelope.name } : {}),
+      const names = { purchase: "Покупка", deposit: "Пополнение", transfer: "Перевод", account_transfer: "Перевод между счетами" };
+      parts.operation = {
+        id: newId(), type: body.type, amount: body.amount, name: body.name || names[body.type], days: body.type === "purchase" ? body.days : 0,
+        ...(parts.envelope ? { envelope: parts.envelope.id, envelope_name: parts.envelope.name } : {}),
+        ...(parts.toEnvelope ? { to_envelope: parts.toEnvelope.id, to_envelope_name: parts.toEnvelope.name } : {}),
+        ...(parts.account ? { account: parts.account.id, account_name: parts.account.name } : {}),
+        ...(parts.toAccount ? { to_account: parts.toAccount.id, to_account_name: parts.toAccount.name } : {}),
         date: dayToPb(body.date), created_by: user.id, created: stamp(), updated: stamp()
       };
-      db.operations.push(operation);
-      return clone(toEnvelope ? { operation, envelope, toEnvelope } : { operation, envelope });
+      db.operations.push(parts.operation);
+      return clone(parts);
     },
     async undoOperation(id) {
       const operation = find("operations", id);
-      const envelope = find("envelopes", operation.envelope);
-      if (operation.type === "transfer") {
-        const toEnvelope = find("envelopes", operation.to_envelope);
-        if (operation.amount > toEnvelope.balance) fail(`Нельзя отменить перевод: в «${toEnvelope.name}» осталось меньше`);
-        toEnvelope.balance -= operation.amount;
-        envelope.balance += operation.amount;
-        db.operations = db.operations.filter(record => record.id !== id);
-        return clone({ envelope, toEnvelope });
+      const back = (record, change) => {
+        if (change < 0 && -change > record.balance) fail(`Нельзя отменить: в «${record.name}» осталось меньше`);
+        record.balance = Math.round((record.balance + change) * 100) / 100;
+        record.updated = stamp();
+      };
+      const parts = {};
+      if (operation.type === "account_transfer") {
+        parts.account = find("accounts", operation.account);
+        parts.toAccount = find("accounts", operation.to_account);
+        back(parts.toAccount, -operation.amount);
+        back(parts.account, operation.amount);
+      } else if (operation.type === "transfer") {
+        parts.envelope = find("envelopes", operation.envelope);
+        parts.toEnvelope = find("envelopes", operation.to_envelope);
+        back(parts.toEnvelope, -operation.amount);
+        back(parts.envelope, operation.amount);
+      } else {
+        parts.envelope = find("envelopes", operation.envelope);
+        parts.account = find("accounts", operation.account);
+        const change = operation.type === "deposit" ? -operation.amount : operation.amount;
+        if (change < 0 && (-change > parts.envelope.balance || -change > parts.account.balance)) fail("Нельзя отменить пополнение: денег осталось меньше");
+        back(parts.envelope, change);
+        back(parts.account, change);
       }
-      const deposit = operation.type === "deposit";
-      if (deposit && operation.amount > envelope.balance) fail(`Нельзя отменить пополнение: в «${envelope.name}» осталось меньше`);
-      envelope.balance += deposit ? -operation.amount : operation.amount;
       db.operations = db.operations.filter(record => record.id !== id);
-      return clone({ envelope });
+      return clone(parts);
+    },
+    async setEnvelopeBalance(id, body) {
+      const envelope = find("envelopes", id);
+      const change = Math.round((body.balance - envelope.balance) * 100) / 100;
+      if (!change) return clone({ envelope });
+      const account = body.account ? find("accounts", body.account) : db.accounts.find(item => !item.archived);
+      if (change < 0 && -change > account.balance) fail(`На счёте «${account.name}» столько нет. Выберите другой счёт`);
+      envelope.balance = body.balance;
+      account.balance = Math.round((account.balance + change) * 100) / 100;
+      return clone({ envelope, account });
     },
 
     changePassword: async () => clone(user),

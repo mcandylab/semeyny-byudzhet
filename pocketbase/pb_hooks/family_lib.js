@@ -51,6 +51,7 @@ function singleHousehold(app, createIfMissing) {
   record.set("name", "Семейный бюджет");
   record.set("tithe_rate", 10);
   app.save(record);
+  createDefaultAccounts(app, record, 0);
   return record;
 }
 
@@ -129,34 +130,65 @@ function rubles(value) {
   return `${whole.replace(/\B(?=(\d{3})+(?!\d))/g, " ")}${cents ? `,${cents.padEnd(2, "0")}` : ""} ₽`;
 }
 
-// An envelope of the signed-in user's household, or 404 for anything else.
-function ownEnvelope(app, auth, id) {
-  let envelope;
+// A record of the signed-in user's household, or 404 for anything else.
+function ownRecord(app, auth, collection, id, missing) {
+  let record;
   try {
-    envelope = app.findRecordById("envelopes", String(id || ""));
+    record = app.findRecordById(collection, String(id || ""));
   } catch {
-    throw new NotFoundError("Конверт не найден");
+    throw new NotFoundError(missing);
   }
-  if (envelope.getString("household") !== auth.getString("household")) throw new NotFoundError("Конверт не найден");
-  return envelope;
+  if (record.getString("household") !== auth.getString("household")) throw new NotFoundError(missing);
+  return record;
 }
 
-// Adds `change` to the balance of an envelope that is not archived. Money only
-// leaves an envelope that has enough of it; `refusal(title, left)` explains the shortage.
-function moveMoney(txApp, envelope, change, refusal) {
-  const title = envelope.getString("name");
-  if (envelope.getBool("archived")) throw new BadRequestError(`Конверт «${title}» в архиве. Верните его из архива, чтобы менять остаток`);
-  const balance = envelope.getFloat("balance");
+const ownEnvelope = (app, auth, id) => ownRecord(app, auth, "envelopes", id, "Конверт не найден");
+const ownAccount = (app, auth, id) => ownRecord(app, auth, "accounts", id, "Счёт не найден");
+
+// The first account of the household that is not archived: where money goes
+// when nobody said where (agents, operations recorded before accounts existed).
+function mainAccount(app, householdId) {
+  const list = app.findRecordsByFilter("accounts", "household = {:household} && archived = false", "position,created", 1, 0, { household: householdId });
+  if (!list.length) throw new BadRequestError("Сначала добавьте счёт: деньги должны где-то лежать");
+  return list[0];
+}
+
+// The account named in a request, or the main one when none is named.
+function chosenAccount(app, auth, id) {
+  return id ? ownAccount(app, auth, id) : mainAccount(app, auth.getString("household"));
+}
+
+// Adds `change` to the balance of an envelope or an account that is not archived.
+// Money only leaves where there is enough of it; `refusal(title, left)` explains the shortage.
+function moveMoney(txApp, record, change, refusal) {
+  const title = record.getString("name");
+  const what = record.collection().name === "accounts" ? "Счёт" : "Конверт";
+  if (record.getBool("archived")) throw new BadRequestError(`${what} «${title}» в архиве. Верните его из архива, чтобы менять остаток`);
+  const balance = record.getFloat("balance");
   if (change < 0 && -change > balance) throw new BadRequestError(refusal(title, rubles(balance)));
-  envelope.set("balance", round2(balance + change));
-  txApp.save(envelope);
+  record.set("balance", round2(balance + change));
+  txApp.save(record);
 }
 
-// A purchase takes money out of an envelope, a deposit puts it in, a transfer
-// moves it from one envelope to another. The operation and the new balances are
-// saved in one transaction, so they can never disagree.
+const shortIn = (where) => (title, left) => `${where} «${title}» недостаточно: есть ${left}`;
+const envelopeShort = shortIn("В конверте");
+const accountShort = shortIn("На счёте");
+
+const OPERATION_NAMES = { purchase: "Покупка", deposit: "Пополнение", transfer: "Перевод", account_transfer: "Перевод между счетами" };
+
+// The records an operation changed, for the app to update its cache.
+function moved(parts) {
+  const result = {};
+  Object.keys(parts).forEach((key) => { if (parts[key]) result[key] = parts[key]; });
+  return result;
+}
+
+// A purchase takes money out of an envelope and an account, a deposit puts it
+// into both, a transfer moves it between two envelopes or between two accounts.
+// The operation and the new balances are saved in one transaction, so envelopes
+// and accounts always hold the same money.
 function recordOperation(app, auth, body) {
-  const type = ["purchase", "deposit", "transfer"].includes(body.type) ? body.type : "";
+  const type = Object.keys(OPERATION_NAMES).includes(body.type) ? body.type : "";
   if (!type) throw new BadRequestError("Выберите покупку, пополнение или перевод");
   const amount = round2(Number(body.amount));
   if (!(amount > 0)) throw new BadRequestError("Укажите сумму больше нуля");
@@ -165,26 +197,46 @@ function recordOperation(app, auth, body) {
   if (!/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(date)) throw new BadRequestError("Укажите дату операции");
   const days = type === "purchase" ? Math.round(Number(body.days) || 0) : 0;
   if (days < 0 || days > 366) throw new BadRequestError("Дней покупки: от 0 до 366");
-  const name = String(body.name || "").trim().slice(0, 200) || { purchase: "Покупка", deposit: "Пополнение", transfer: "Перевод" }[type];
+  const name = String(body.name || "").trim().slice(0, 200) || OPERATION_NAMES[type];
 
-  let operation;
-  let envelope;
-  let toEnvelope = null;
+  const parts = { operation: null, envelope: null, toEnvelope: null, account: null, toAccount: null };
   app.runInTransaction((txApp) => {
-    envelope = ownEnvelope(txApp, auth, body.envelope);
-    operation = new Record(txApp.findCollectionByNameOrId("operations"));
-    if (type === "transfer") {
-      toEnvelope = ownEnvelope(txApp, auth, body.to_envelope);
-      if (toEnvelope.id === envelope.id) throw new BadRequestError("Выберите другой конверт, куда переводить");
-      moveMoney(txApp, envelope, -amount, (title, left) => `В конверте «${title}» недостаточно: есть ${left}`);
-      moveMoney(txApp, toEnvelope, amount);
-      operation.set("to_envelope", toEnvelope.id);
-      operation.set("to_envelope_name", toEnvelope.getString("name"));
+    const operation = new Record(txApp.findCollectionByNameOrId("operations"));
+    if (type === "account_transfer") {
+      parts.account = ownAccount(txApp, auth, body.account);
+      parts.toAccount = ownAccount(txApp, auth, body.to_account);
+      if (parts.toAccount.id === parts.account.id) throw new BadRequestError("Выберите другой счёт, куда переводить");
+      moveMoney(txApp, parts.account, -amount, accountShort);
+      moveMoney(txApp, parts.toAccount, amount);
+    } else if (type === "transfer") {
+      parts.envelope = ownEnvelope(txApp, auth, body.envelope);
+      parts.toEnvelope = ownEnvelope(txApp, auth, body.to_envelope);
+      if (parts.toEnvelope.id === parts.envelope.id) throw new BadRequestError("Выберите другой конверт, куда переводить");
+      moveMoney(txApp, parts.envelope, -amount, envelopeShort);
+      moveMoney(txApp, parts.toEnvelope, amount);
     } else {
-      moveMoney(txApp, envelope, type === "deposit" ? amount : -amount, (title, left) => `В конверте «${title}» недостаточно: есть ${left}`);
+      parts.envelope = ownEnvelope(txApp, auth, body.envelope);
+      parts.account = chosenAccount(txApp, auth, body.account);
+      const change = type === "deposit" ? amount : -amount;
+      moveMoney(txApp, parts.envelope, change, envelopeShort);
+      moveMoney(txApp, parts.account, change, accountShort);
     }
-    operation.set("envelope", envelope.id);
-    operation.set("envelope_name", envelope.getString("name"));
+    if (parts.envelope) {
+      operation.set("envelope", parts.envelope.id);
+      operation.set("envelope_name", parts.envelope.getString("name"));
+    }
+    if (parts.toEnvelope) {
+      operation.set("to_envelope", parts.toEnvelope.id);
+      operation.set("to_envelope_name", parts.toEnvelope.getString("name"));
+    }
+    if (parts.account) {
+      operation.set("account", parts.account.id);
+      operation.set("account_name", parts.account.getString("name"));
+    }
+    if (parts.toAccount) {
+      operation.set("to_account", parts.toAccount.id);
+      operation.set("to_account_name", parts.toAccount.getString("name"));
+    }
     operation.set("type", type);
     operation.set("name", name);
     operation.set("amount", amount);
@@ -192,15 +244,15 @@ function recordOperation(app, auth, body) {
     operation.set("date", `${date} 00:00:00.000Z`);
     operation.set("created_by", auth.id);
     txApp.save(operation);
+    parts.operation = operation;
   });
-  return toEnvelope ? { operation, envelope, toEnvelope } : { operation, envelope };
+  return moved(parts);
 }
 
-// Undo returns the money of a purchase to its envelope, takes a deposit back out,
-// or moves a transfer back to the envelope it came from.
+// Undo puts the money back where it was: a purchase returns to its envelope and
+// account, a deposit leaves both, a transfer goes back to where it came from.
 function undoOperation(app, auth, id) {
-  let envelope;
-  let toEnvelope = null;
+  const parts = { envelope: null, toEnvelope: null, account: null, toAccount: null };
   app.runInTransaction((txApp) => {
     let operation;
     try {
@@ -208,20 +260,75 @@ function undoOperation(app, auth, id) {
     } catch {
       throw new NotFoundError("Операция не найдена");
     }
-    envelope = ownEnvelope(txApp, auth, operation.getString("envelope"));
     const type = operation.getString("type");
     const amount = operation.getFloat("amount");
-    if (type === "transfer") {
-      toEnvelope = ownEnvelope(txApp, auth, operation.getString("to_envelope"));
-      moveMoney(txApp, toEnvelope, -amount, (title, left) => `Нельзя отменить перевод: в «${title}» осталось ${left}`);
-      moveMoney(txApp, envelope, amount);
+    if (type === "account_transfer") {
+      parts.account = ownAccount(txApp, auth, operation.getString("account"));
+      parts.toAccount = ownAccount(txApp, auth, operation.getString("to_account"));
+      moveMoney(txApp, parts.toAccount, -amount, (title, left) => `Нельзя отменить перевод: на счёте «${title}» осталось ${left}`);
+      moveMoney(txApp, parts.account, amount);
+    } else if (type === "transfer") {
+      parts.envelope = ownEnvelope(txApp, auth, operation.getString("envelope"));
+      parts.toEnvelope = ownEnvelope(txApp, auth, operation.getString("to_envelope"));
+      moveMoney(txApp, parts.toEnvelope, -amount, (title, left) => `Нельзя отменить перевод: в «${title}» осталось ${left}`);
+      moveMoney(txApp, parts.envelope, amount);
     } else {
+      parts.envelope = ownEnvelope(txApp, auth, operation.getString("envelope"));
+      parts.account = chosenAccount(txApp, auth, operation.getString("account"));
       const deposit = type === "deposit";
-      moveMoney(txApp, envelope, deposit ? -amount : amount, (title, left) => `Нельзя отменить пополнение: в «${title}» осталось ${left}`);
+      moveMoney(txApp, parts.envelope, deposit ? -amount : amount, (title, left) => `Нельзя отменить пополнение: в «${title}» осталось ${left}`);
+      moveMoney(txApp, parts.account, deposit ? -amount : amount, (title, left) => `Нельзя отменить пополнение: на счёте «${title}» осталось ${left}`);
     }
     txApp.delete(operation);
   });
-  return toEnvelope ? { envelope, toEnvelope } : { envelope };
+  return moved(parts);
+}
+
+// Sets the balance of an envelope by hand. The difference comes from an account
+// or goes back to it, so the money stays on accounts; it is not in the history.
+function setEnvelopeBalance(app, auth, id, body) {
+  const balance = round2(Number(body.balance));
+  if (!(balance >= 0)) throw new BadRequestError("Укажите остаток: ноль или больше");
+  if (balance > 100000000) throw new BadRequestError("Слишком большая сумма");
+  const parts = { envelope: null, account: null };
+  app.runInTransaction((txApp) => {
+    parts.envelope = ownEnvelope(txApp, auth, id);
+    const change = round2(balance - parts.envelope.getFloat("balance"));
+    if (!change) return;
+    parts.account = chosenAccount(txApp, auth, body.account);
+    moveMoney(txApp, parts.envelope, change);
+    moveMoney(txApp, parts.account, change, (title, left) => `На счёте «${title}» только ${left}: столько из конверта не убрать. Выберите другой счёт`);
+  });
+  return moved(parts);
+}
+
+// Money has to lie somewhere: a new household starts with an account and cash.
+function createDefaultAccounts(app, household, balance) {
+  const collection = app.findCollectionByNameOrId("accounts");
+  const accounts = [
+    { name: "Основной счёт", kind: "account", balance: round2(balance || 0) },
+    { name: "Наличные", kind: "cash", balance: 0 }
+  ].map((values, position) => {
+    const record = new Record(collection);
+    record.set("household", household.id);
+    record.set("name", values.name);
+    record.set("kind", values.kind);
+    record.set("balance", values.balance);
+    record.set("position", position);
+    app.save(record);
+    return record;
+  });
+  return accounts[0];
+}
+
+// Operations point at envelopes and accounts without cascading, so a record
+// with history is archived instead of deleted (pb_hooks/family.pb.js).
+function refuseDeleteWithHistory(app, record) {
+  const accounts = record.collection().name === "accounts";
+  const filter = accounts ? "account = {:id} || to_account = {:id}" : "envelope = {:id} || to_envelope = {:id}";
+  if (app.findRecordsByFilter("operations", filter, "", 1, 0, { id: record.id }).length) {
+    throw new BadRequestError(`У ${accounts ? "счёта" : "конверта"} «${record.getString("name")}» есть операции, его можно только убрать в архив`);
+  }
 }
 
 function categoryIds(app) {
@@ -239,10 +346,9 @@ function countBudgetRecords(app, household) {
 }
 
 function deleteBudgetRecords(app, household) {
-  // Operations first: their required envelope relation blocks deleting envelopes.
-  householdRecords(app, "envelopes", household, "position,created").forEach((envelope) => {
-    app.findRecordsByFilter("operations", "envelope = {:envelope}", "", 0, 0, { envelope: envelope.id }).forEach((operation) => app.delete(operation));
-  });
+  // Operations first: envelopes and accounts with history cannot be deleted.
+  app.findRecordsByFilter("operations", "envelope.household = {:household} || account.household = {:household}", "", 0, 0, { household: household.id })
+    .forEach((operation) => app.delete(operation));
   BUDGET_COLLECTIONS.forEach((name) => householdRecords(app, name, household).forEach((record) => app.delete(record)));
 }
 
@@ -261,7 +367,7 @@ function saveNew(app, collectionName, values, created) {
 // Imports the file written by scripts/legacy-export.mjs into the only household.
 function importBudget(app, data, replace) {
   if (data.format !== IMPORT_FORMAT) throw new Error(`Ожидался файл формата ${IMPORT_FORMAT}`);
-  const counts = { expenses: 0, expense_payments: 0, envelopes: 0, operations: 0, goals: 0, workday_overrides: 0 };
+  const counts = { expenses: 0, expense_payments: 0, envelopes: 0, accounts: 0, operations: 0, goals: 0, workday_overrides: 0 };
 
   app.runInTransaction((txApp) => {
     const household = singleHousehold(txApp, true);
@@ -311,6 +417,12 @@ function importBudget(app, data, replace) {
       counts.envelopes += 1;
     });
 
+    // The old app knew no accounts: all its money goes to the main account.
+    householdRecords(txApp, "accounts", household).forEach((record) => txApp.delete(record));
+    const total = data.envelopes.reduce((sum, item) => sum + (Number(item.balance) || 0), 0);
+    const main = createDefaultAccounts(txApp, household, total);
+    counts.accounts = 2;
+
     data.operations.forEach((item, index) => {
       if (!envelopes[item.envelope]) throw new Error(`Операция ${item.key} ссылается на неизвестный конверт`);
       // Without a legacy timestamp keep the original order with millisecond steps.
@@ -318,6 +430,8 @@ function importBudget(app, data, replace) {
       saveNew(txApp, "operations", {
         envelope: envelopes[item.envelope],
         envelope_name: item.envelope_name,
+        account: main.id,
+        account_name: main.getString("name"),
         type: item.type,
         name: item.name,
         amount: item.amount,
@@ -449,6 +563,8 @@ module.exports = {
   normalizeUsername,
   ownerOf,
   recordOperation,
+  refuseDeleteWithHistory,
+  setEnvelopeBalance,
   singleHousehold,
   undoOperation
 };

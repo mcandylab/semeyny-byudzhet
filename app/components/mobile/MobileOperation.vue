@@ -7,13 +7,16 @@ const props = defineProps({
 });
 
 const deposit = computed(() => props.item.type === "deposit");
-const transfer = computed(() => props.item.type === "transfer");
+const transfer = computed(() => props.item.type === "transfer" || props.item.type === "account_transfer");
 const meta = computed(() => {
+  const { item } = props;
   const parts = [];
-  if (props.withDate) parts.push(dayLabel(props.item.date));
-  if (transfer.value) parts.push(`«${props.item.envelope}» → «${props.item.toEnvelope}»`);
-  else parts.push(`${deposit.value ? "в" : "из"} «${props.item.envelope}»`);
-  if (!deposit.value && props.item.days) parts.push(`на ${daysLabel(props.item.days)}`);
+  if (props.withDate) parts.push(dayLabel(item.date));
+  if (item.type === "account_transfer") parts.push(`«${item.account}» → «${item.toAccount}»`);
+  else if (item.type === "transfer") parts.push(`«${item.envelope}» → «${item.toEnvelope}»`);
+  else parts.push(`${deposit.value ? "в" : "из"} «${item.envelope}»`);
+  if (!transfer.value && item.account) parts.push(item.account);
+  if (!deposit.value && item.days) parts.push(`на ${daysLabel(item.days)}`);
   return parts.join(" · ");
 });
 </script>
