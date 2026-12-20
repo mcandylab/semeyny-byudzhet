@@ -77,6 +77,7 @@ export function normalizeState(value) {
       target: Math.max(0, Number(item.target) || 0),
       saved: Math.max(0, Number(item.saved) || 0),
       planned: Math.max(0, Number(item.planned) || 0),
+      schedule: normalizeGoalSchedule(item.schedule),
       dueDate: /^\d{4}-\d{2}-\d{2}$/.test(item.dueDate) ? item.dueDate : "",
       payday: [5, 20].includes(Number(item.payday)) ? Number(item.payday) : 0,
       closed: item.closed === true,
@@ -135,12 +136,45 @@ function adjustedPayday(date) {
   return result;
 }
 
+function paydayDatesForMonth(year, month) {
+  const date5 = new Date(year, month, 5);
+  const date20 = new Date(year, month - 1, 20);
+  return { date5, date20, pay5: adjustedPayday(date5), pay20: adjustedPayday(date20) };
+}
+
+export function paydayNominalDate(key, payday) {
+  const { year, month } = parseMonth(key);
+  return dateKey(payday === 5 ? new Date(year, month, 5) : new Date(year, month - 1, 20));
+}
+
 function sumItems(items) {
   return roundMoney(items.reduce((total, item) => total + (Number(item.amount) || 0), 0));
 }
 
 function sumPlanned(goals) {
   return roundMoney(goals.reduce((total, goal) => total + goal.planned, 0));
+}
+
+export function isGoalDate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000")) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === value;
+}
+
+export function normalizeGoalSchedule(value) {
+  if (!Array.isArray(value)) return null;
+  return value.map((item, index) => ({ id: item?.id || `entry-${index + 1}`, date: item?.date, amount: roundMoney(item?.amount) }))
+    .filter(item => isGoalDate(item.date) && Number.isSafeInteger(Math.round(item.amount * 100)) && item.amount > 0)
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+
+export function sumGoalSchedule(entries) {
+  return roundMoney(entries.reduce((total, item) => total + item.amount, 0));
+}
+
+export function goalPlannedForMonth(goal, month) {
+  if (!goal.schedule) return goal.planned;
+  return sumGoalSchedule(goal.schedule.filter(item => item.date.startsWith(month + "-") && (!goal.closed || item.date <= goal.closedAt)));
 }
 
 function foodCalculation(payday, expenses, year, monthNumber) {
@@ -163,6 +197,20 @@ function closedWithin(goal, from, to) {
   return goal.closed && Boolean(goal.closedAt) && goal.closedAt >= dateKey(from) && goal.closedAt < dateKey(to);
 }
 
+function goalsForPayday(goals, payday, from, until, nextSamePayday) {
+  const start = dateKey(from);
+  const end = dateKey(until);
+  return goals.flatMap(goal => {
+    if (!goal.schedule) {
+      return goal.payday === payday && (!goal.closed || closedWithin(goal, from, nextSamePayday)) ? [goal] : [];
+    }
+    const planned = sumGoalSchedule(goal.schedule.filter(item =>
+      item.date >= start && item.date < end && (!goal.closed || item.date <= goal.closedAt)
+    ));
+    return planned ? [{ ...goal, planned }] : [];
+  });
+}
+
 export function calculate(state) {
   const { year, month: monthNumber } = parseMonth(state.month);
   const workdays = getWorkdays(state, state.month);
@@ -177,23 +225,21 @@ export function calculate(state) {
   const expenseSum20 = sumItems(expenses20);
   const tithe5 = roundMoney(secondSalary * titheRate / 100);
   const tithe20 = roundMoney(firstSalary * titheRate / 100);
-  const date5 = new Date(year, monthNumber, 5);
-  const date20 = new Date(year, monthNumber - 1, 20);
-  const pay5 = adjustedPayday(date5);
-  const pay20 = adjustedPayday(date20);
+  const { date5, date20, pay5, pay20 } = paydayDatesForMonth(year, monthNumber);
   const next5 = adjustedPayday(new Date(year, monthNumber + 1, 5));
   const next20 = adjustedPayday(new Date(year, monthNumber, 20));
   const activeGoals = state.goals.filter(goal => !goal.closed);
-  const goals5 = state.goals.filter(goal => goal.payday === 5 && (!goal.closed || closedWithin(goal, pay5, next5)));
-  const goals20 = state.goals.filter(goal => goal.payday === 20 && (!goal.closed || closedWithin(goal, pay20, next20)));
+  const goals5 = goalsForPayday(state.goals, 5, pay5, next20, next5);
+  const goals20 = goalsForPayday(state.goals, 20, pay20, pay5, next20);
   const goalTarget = roundMoney(activeGoals.reduce((total, goal) => total + goal.target, 0));
   const goalSaved = roundMoney(state.goals.reduce((total, goal) => total + goal.saved, 0));
-  const goalAllocated = sumPlanned(activeGoals);
+  const goalAllocated = roundMoney(activeGoals.reduce((total, goal) => total + goalPlannedForMonth(goal, state.month), 0));
   const goalAllocated5 = sumPlanned(goals5);
   const goalAllocated20 = sumPlanned(goals20);
-  const goalClosed = sumPlanned([...goals5, ...goals20].filter(goal => goal.closed));
-  const goalWithoutPayday = sumPlanned(activeGoals.filter(goal => !goal.payday));
-  const goalRemaining = roundMoney(activeGoals.reduce((total, goal) => total + Math.max(0, goal.target - goal.saved - goal.planned), 0));
+  const goalClosed = roundMoney(sumPlanned([...goals5, ...goals20].filter(goal => goal.closed && !goal.schedule))
+    + state.goals.filter(goal => goal.closed && goal.schedule).reduce((total, goal) => total + goalPlannedForMonth(goal, state.month), 0));
+  const goalWithoutPayday = sumPlanned(activeGoals.filter(goal => !goal.payday && !goal.schedule));
+  const goalRemaining = roundMoney(activeGoals.reduce((total, goal) => total + Math.max(0, goal.target - goal.saved), 0));
   const free = roundMoney(firstSalary + secondSalary - expenseSum5 - expenseSum20 - tithe5 - tithe20);
   const food5 = foodCalculation(5, expenses5, year, monthNumber);
   const food20 = foodCalculation(20, expenses20, year, monthNumber);
@@ -248,19 +294,37 @@ export function calculate(state) {
   };
 }
 
+// In the calendar view, the 5th pays the second half of the previous month.
+// Keep that month on the payment so saved receipts and paid marks still match.
+export function paydaysInMonth(state, totals) {
+  const { year, month } = parseMonth(state.month);
+  const previousMonth = dateKey(new Date(year, month - 2, 1)).slice(0, 7);
+  const previous = calculate({ ...state, month: previousMonth });
+  return [
+    { ...previous.p5, month: previousMonth, monthlySalary: previous.salary, monthlyWorkdays: previous.workdays.total },
+    { ...totals.p20, month: state.month, monthlySalary: totals.salary, monthlyWorkdays: totals.workdays.total }
+  ];
+}
+
 // The payday whose money the family lives on at `today` ("YYYY-MM-DD"), with the date
 // of the next one. A month's 20th pays its first half, its 5th comes next month and
 // pays the second half, so the current payday may belong to the previous month.
-export function currentPayday(state, today) {
+export function paydayPeriodAt(today) {
   const { year, month } = parseMonth(today.slice(0, 7));
   const paydays = [-1, 0, 1].flatMap(offset => {
     const date = new Date(year, month - 1 + offset, 1);
-    const key = `${date.getFullYear()}-${pad(date.getMonth() + 1)}`;
-    const totals = calculate({ ...state, month: key });
-    return [{ ...totals.p20, month: key }, { ...totals.p5, month: key }];
+    const key = dateKey(date).slice(0, 7);
+    const { pay5, pay20 } = paydayDatesForMonth(date.getFullYear(), date.getMonth() + 1);
+    return [{ payday: 20, date: pay20, month: key }, { payday: 5, date: pay5, month: key }];
   }).sort((a, b) => a.date - b.date);
   const index = paydays.findLastIndex(payday => dateKey(payday.date) <= today);
   return { ...paydays[index], next: paydays[index + 1].date };
+}
+
+export function currentPayday(state, today) {
+  const { month, payday, next } = paydayPeriodAt(today);
+  const totals = calculate({ ...state, month });
+  return { ...(payday === 5 ? totals.p5 : totals.p20), month, next };
 }
 
 // Legacy family links and Supabase rows (scripts/legacy-export.mjs) carry base64url data.

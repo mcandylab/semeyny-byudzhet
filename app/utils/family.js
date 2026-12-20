@@ -1,7 +1,7 @@
 // Formatting and dates of the mobile family budget.
 // Budget math stays in budget.js (calculate), so the totals match the old app.
 
-import { dateKey, pad, parseMonth } from "./budget";
+import { dateKey, pad, parseMonth } from "./budget.js";
 
 // Colours are CSS variables, so they follow the light or dark theme (assets/mobile.css).
 export const CATEGORY_META = {
@@ -28,6 +28,9 @@ export const ACCOUNT_KINDS = {
 
 export const accountKind = kind => ACCOUNT_KINDS[kind] || ACCOUNT_KINDS.account;
 
+// "Карта Visa · *3100", the same as accountLabel in pb_hooks/family_lib.js.
+export const accountLabel = account => (account.subtitle ? `${account.name} · ${account.subtitle}` : account.name);
+
 const rublesFormatter = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
 const kopecksFormatter = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -36,6 +39,9 @@ export function fmt(value) {
   const kopecks = Math.round(Math.abs(Number(value) || 0) * 100);
   return (kopecks % 100 ? kopecksFormatter : rublesFormatter).format(kopecks / 100);
 }
+
+// An envelope or an account as an option of MobileDestinationPicker: with what is on it.
+export const balanceOption = item => ({ ...item, name: item.label || item.name, detail: `${fmt(item.amount)} ₽` });
 
 export function plural(count, [one, few, many]) {
   const mod10 = count % 10;
@@ -56,7 +62,6 @@ export function parseAmount(text) {
 const MONTHS = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
 const MONTHS_PREPOSITIONAL = ["январе", "феврале", "марте", "апреле", "мае", "июне", "июле", "августе", "сентябре", "октябре", "ноябре", "декабре"];
 const MONTHS_GENITIVE = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
-const MONTHS_SHORT = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "нояб", "дек"];
 const WEEKDAYS = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
 
 export const MONTH_TITLES = MONTHS;
@@ -80,6 +85,16 @@ export const todayKey = () => dateKey(new Date());
 // PocketBase keeps calendar dates as midnight UTC: "2026-11-27 00:00:00.000Z".
 export const dayFromPb = value => String(value || "").slice(0, 10);
 export const dayToPb = day => (day ? `${day} 00:00:00.000Z` : "");
+
+export function groupOperationsByDay(operations) {
+  const groups = [];
+  for (const item of operations) {
+    const last = groups[groups.length - 1];
+    if (last?.day === item.date) last.items.push(item);
+    else groups.push({ day: item.date, label: dayLabel(item.date), items: [item] });
+  }
+  return groups;
+}
 
 function dayDate(day) {
   const [year, month, date] = day.split("-").map(Number);
@@ -105,17 +120,13 @@ export function dayLabel(day) {
   return shortDate(day);
 }
 
-// A payday from calculate(): when the money comes and why it moved.
+// The scheduled day labels the tab; the adjusted date appears on the payment card.
 export function paydayDates(payment) {
   const { date, nominalDate } = payment;
-  const moved = dateKey(date) !== dateKey(nominalDate);
   return {
     date: `${date.getDate()} ${MONTHS_GENITIVE[date.getMonth()]}`,
     weekday: WEEKDAYS[date.getDay()],
-    short: `${date.getDate()} ${MONTHS_SHORT[date.getMonth()]}`,
-    moved: moved
-      ? `${nominalDate.getDate()} ${MONTHS_GENITIVE[nominalDate.getMonth()]} — ${WEEKDAYS[nominalDate.getDay()]}, поэтому деньги придут раньше`
-      : ""
+    nominal: `${nominalDate.getDate()} ${MONTHS_GENITIVE[nominalDate.getMonth()]}`
   };
 }
 

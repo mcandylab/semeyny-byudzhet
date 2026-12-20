@@ -2,11 +2,13 @@
 // the screens read, and the actions that change records. The api is
 // createPocketbaseApi (the real app) or createDemoApi (the design pages).
 
-import { automaticWorkdays, calculate, currentPayday, roundMoney } from "~/utils/budget";
+import { automaticWorkdays, calculate, currentPayday, paydayNominalDate, paydaysInMonth, roundMoney } from "~/utils/budget";
 import { COLLECTIONS, errorMessage } from "~/utils/family-api";
 import { goalFromRecord, planFromRecords } from "~/utils/family-plan";
+import { actualPaydayBalance, goalScheduleProgress, paydayGoalPlan } from "~/utils/payday-actual";
+import { otherIncomeBalances } from "~/utils/other-income";
 import {
-  accountKind, byPosition, categoryMeta, dayFromPb, dayLabel, dayToPb, monthKey, nextPosition, todayKey
+  accountKind, accountLabel, byPosition, categoryMeta, dayFromPb, dayToPb, groupOperationsByDay, monthKey, nextPosition, todayKey
 } from "~/utils/family";
 
 const BUDGET_KEY = Symbol("family-budget");
@@ -49,6 +51,7 @@ export function createFamilyBudget(api) {
   const codeById = computed(() => Object.fromEntries(db.categories.map(item => [item.id, item.code])));
   const idByCode = computed(() => Object.fromEntries(db.categories.map(item => [item.code, item.id])));
   const paidKeys = computed(() => new Set(db.expense_payments.map(item => `${item.expense}:${item.month}`)));
+  const isExpensePaid = (id, period) => paidKeys.value.has(`${id}:${period}`);
   const categoryOf = record => codeById.value[record.category] || "other";
 
   const expenses = computed(() => [...db.expenses].sort(byPosition).map(record => {
@@ -60,14 +63,17 @@ export function createFamilyBudget(api) {
       payday: Number(record.payday) === 20 ? 20 : 5,
       category,
       meta: categoryMeta(category),
-      paid: paidKeys.value.has(`${record.id}:${month.value}`)
+      paid: isExpensePaid(record.id, month.value)
     };
   }));
 
   const allEnvelopes = computed(() => [...db.envelopes].sort(byPosition).map(record => {
     const category = categoryOf(record);
     const meta = categoryMeta(category);
-    return { id: record.id, name: record.name, amount: record.balance || 0, category, icon: meta.icon, color: meta.color, archived: Boolean(record.archived) };
+    return {
+      id: record.id, name: record.name, amount: record.balance || 0, category, icon: meta.icon, color: meta.color,
+      archived: Boolean(record.archived)
+    };
   }));
   const envelopes = computed(() => allEnvelopes.value.filter(item => !item.archived));
   const archivedEnvelopes = computed(() => allEnvelopes.value.filter(item => item.archived));
@@ -76,7 +82,10 @@ export function createFamilyBudget(api) {
   // Where the money of the envelopes lies; together the accounts hold exactly as much.
   const allAccounts = computed(() => [...db.accounts].sort(byPosition).map(record => {
     const kind = accountKind(record.kind);
-    return { id: record.id, name: record.name, kind: record.kind || "account", kindLabel: kind.label, amount: record.balance || 0, icon: kind.icon, color: kind.color, archived: Boolean(record.archived) };
+    return {
+      id: record.id, name: record.name, subtitle: record.subtitle || "", label: accountLabel(record), kind: record.kind || "account", kindLabel: kind.label,
+      amount: record.balance || 0, icon: kind.icon, color: kind.color, archived: Boolean(record.archived)
+    };
   }));
   const accounts = computed(() => allAccounts.value.filter(item => !item.archived));
   const archivedAccounts = computed(() => allAccounts.value.filter(item => item.archived));
@@ -104,29 +113,18 @@ export function createFamilyBudget(api) {
       account: record.account_name || "",
       toAccountId: type === "account_transfer" ? record.to_account : "",
       toAccount: type === "account_transfer" ? record.to_account_name : "",
+      paydayActualId: record.payday_actual || "",
+      paydayDeposit: Boolean(record.payday_deposit),
+      otherIncomeId: record.other_income || "",
       icon: envelope?.icon || "cart",
       color: envelope?.color || "var(--m-muted)"
     };
   }).sort((a, b) => b.date.localeCompare(a.date) || String(b.created).localeCompare(String(a.created))));
 
-  const operationGroups = computed(() => {
-    const groups = [];
-    for (const item of operations.value) {
-      const last = groups[groups.length - 1];
-      if (last?.day === item.date) last.items.push(item);
-      else groups.push({ day: item.date, label: dayLabel(item.date), items: [item] });
-    }
-    return groups;
-  });
-
-  // Envelopes for one-tap purchases: the most recently used first.
-  const quickEnvelopes = computed(() => {
-    const lastUse = {};
-    for (const item of operations.value) if (item.envelopeId) lastUse[item.envelopeId] ||= item.date;
-    return [...envelopes.value]
-      .sort((a, b) => String(lastUse[b.id] || "").localeCompare(String(lastUse[a.id] || "")))
-      .slice(0, 4);
-  });
+  const operationGroups = computed(() => groupOperationsByDay(operations.value));
+  const otherIncome = computed(() => otherIncomeBalances(db.other_income, db.operations, db.income_goal_contributions)
+    .map(record => ({ ...record, date: dayFromPb(record.date) }))
+    .sort((a, b) => b.date.localeCompare(a.date) || b.created.localeCompare(a.created) || b.id.localeCompare(a.id)));
 
   const allGoals = computed(() => [...db.goals].sort(byPosition).map(goalFromRecord));
   const goals = computed(() => allGoals.value.filter(goal => !goal.closed));
@@ -135,8 +133,28 @@ export function createFamilyBudget(api) {
   // The old app's state shape, so calculate() gives exactly the same totals.
   const plan = computed(() => planFromRecords(db));
   const calc = computed(() => calculate({ ...plan.value, month: month.value }));
+  const calendarPaydays = computed(() => paydaysInMonth({ ...plan.value, month: month.value }, calc.value));
   // The payday the family lives on now, whatever month the screens show.
-  const current = computed(() => currentPayday(plan.value, today.value));
+  const paydayAt = date => currentPayday(plan.value, date);
+  const current = computed(() => paydayAt(today.value));
+  const getPaydayActual = (month, payday) => db.payday_actuals.find(record => record.month === month && record.payday === String(payday));
+  function getPaydayBalance(month, payday) {
+    const actual = getPaydayActual(month, payday);
+    return actual && actualPaydayBalance(actual, db.expenses, paidKeys.value, db.operations, db.payday_goal_contributions);
+  }
+  const getPaydayGoalProgress = (month, payday, goal, planned) => paydayGoalPlan(
+    month, payday, getPaydayActual(month, payday)?.id, goal, planned, db.payday_actuals, db.payday_goal_contributions, db.income_goal_contributions
+  );
+  const getGoalScheduleProgress = (schedule, goal) => goalScheduleProgress(
+    schedule, goal, db.payday_actuals, db.payday_goal_contributions, db.income_goal_contributions
+  );
+  const goalFundingSources = computed(() => [
+    ...db.payday_actuals.map(item => ({
+      id: item.id, kind: "payday", date: paydayNominalDate(item.month, Number(item.payday)),
+      remaining: getPaydayBalance(item.month, item.payday).remaining
+    })),
+    ...otherIncome.value.map(item => ({ id: item.id, kind: "income", date: item.date, name: item.source, remaining: item.remaining }))
+  ].filter(item => item.remaining > 0).sort((a, b) => b.date.localeCompare(a.date)));
   const autoWorkdays = computed(() => automaticWorkdays(month.value));
   const workdaysManual = computed(() => db.workday_overrides.some(item => item.month === month.value));
 
@@ -163,7 +181,10 @@ export function createFamilyBudget(api) {
     return db.invites.filter(item => !item.used_by && item.expires_at > now).sort((a, b) => String(b.created).localeCompare(String(a.created)));
   });
 
-  const lastChange = computed(() => ["households", "expenses", "expense_payments", "envelopes", "accounts", "operations", "goals", "workday_overrides"]
+  const lastChange = computed(() => [
+    "households", "expenses", "expense_payments", "envelopes", "accounts", "operations", "goals", "workday_overrides",
+    "payday_actuals", "other_income", "income_goal_contributions"
+  ]
     .flatMap(name => db[name].map(record => record.updated || record.created || ""))
     .sort()
     .pop() || "");
@@ -321,6 +342,40 @@ export function createFamilyBudget(api) {
     return run(async () => put("households", await api.update("households", householdId(), patch)));
   }
 
+  function savePaydayActual(form) {
+    return run(async () => {
+      const { actual, operations } = await api.savePaydayActual(form);
+      put("payday_actuals", actual);
+      for (const operation of operations) put("operations", operation);
+    }, "Не удалось сохранить фактическую выплату");
+  }
+
+  function saveOtherIncome({ id, source, amount, date }) {
+    return run(async () => {
+      const data = { source: source.trim(), amount };
+      const record = id
+        ? await api.updateOtherIncome(id, { ...data, date })
+        : await api.create("other_income", { ...data, date: dayToPb(date), household: householdId() });
+      put("other_income", record);
+    }, "Не удалось сохранить доход");
+  }
+
+  function contributeIncomeToGoal(form) {
+    return run(async () => {
+      const { goal, contribution } = await api.contributeIncomeToGoal(form);
+      put("goals", goal);
+      put(form.payday_actual ? "payday_goal_contributions" : "income_goal_contributions", contribution);
+    }, "Не удалось пополнить цель");
+  }
+
+  function undoPaydayGoalPlan(id, amount) {
+    return run(async () => {
+      const { goal } = await api.undoPaydayGoalPlan(id, amount);
+      put("goals", goal);
+      drop("payday_goal_contributions", id);
+    }, "Не удалось отменить пополнение");
+  }
+
   function saveWorkdays(key, first, second) {
     return run(async () => {
       const auto = automaticWorkdays(key);
@@ -339,8 +394,8 @@ export function createFamilyBudget(api) {
     });
   }
 
-  async function switchPaid(expenseId) {
-    const existing = db.expense_payments.find(item => item.expense === expenseId && item.month === month.value);
+  async function switchPaid(expenseId, period) {
+    const existing = db.expense_payments.find(item => item.expense === expenseId && item.month === period);
     if (existing?.id.startsWith("pending-")) return;
     if (existing) {
       // The check mark changes at once; the server catches up.
@@ -355,10 +410,10 @@ export function createFamilyBudget(api) {
       }
       return;
     }
-    const pending = { id: `pending-${expenseId}-${month.value}`, expense: expenseId, month: month.value };
+    const pending = { id: `pending-${expenseId}-${period}`, expense: expenseId, month: period };
     put("expense_payments", pending);
     try {
-      const record = await api.create("expense_payments", { expense: expenseId, month: month.value });
+      const record = await api.create("expense_payments", { expense: expenseId, month: period });
       drop("expense_payments", pending.id);
       put("expense_payments", record);
     } catch (error) {
@@ -367,9 +422,10 @@ export function createFamilyBudget(api) {
     }
   }
 
-  const togglePaid = expenseId => run(() => switchPaid(expenseId));
+  const togglePaid = (expenseId, period = month.value) => run(() => switchPaid(expenseId, period));
 
   function saveExpense(form) {
+    const period = form.paidMonth || month.value;
     return run(async () => {
       const data = {
         name: form.name.trim() || "Без названия",
@@ -381,7 +437,7 @@ export function createFamilyBudget(api) {
         ? await api.update("expenses", form.id, data)
         : await api.create("expenses", { ...data, household: householdId(), position: nextPosition(db.expenses) });
       put("expenses", record);
-      if (Boolean(form.paid) !== paidKeys.value.has(`${record.id}:${month.value}`)) await switchPaid(record.id);
+      if (Boolean(form.paid) !== isExpensePaid(record.id, period)) await switchPaid(record.id, period);
     });
   }
 
@@ -427,7 +483,7 @@ export function createFamilyBudget(api) {
   // as a transfer between accounts, so it stays in the history.
   function saveAccount(form) {
     return run(async () => {
-      const data = { name: form.name.trim() || "Счёт", kind: form.kind };
+      const data = { name: form.name.trim() || "Счёт", subtitle: form.subtitle.trim(), kind: form.kind };
       const record = form.id
         ? await api.update("accounts", form.id, data)
         : await api.create("accounts", { ...data, household: householdId(), archived: false, position: nextPosition(db.accounts) });
@@ -451,12 +507,24 @@ export function createFamilyBudget(api) {
     return run(async () => put("accounts", await api.update("accounts", id, { archived })));
   }
 
+  function saveListOrder(collection, form, fallback) {
+    return run(async () => {
+      const items = await api.moveListItem(collection, form);
+      for (const item of items) put(collection, item);
+    }, fallback);
+  }
+  const moveEnvelope = form => saveListOrder("envelopes", form, "Не удалось сохранить порядок конвертов");
+  const moveGoal = form => saveListOrder("goals", form, "Не удалось сохранить порядок целей");
+
   function recordOperation(form) {
     const transfer = form.type === "transfer" || form.type === "account_transfer";
-    const body = { type: form.type, name: form.name.trim(), amount: form.amount, days: form.type === "purchase" ? form.days : 0, date: form.date };
+    const body = { type: form.type, name: form.name?.trim(), amount: form.amount, days: form.type === "purchase" ? form.days : 0, date: form.date };
     if (form.type === "account_transfer") Object.assign(body, { account: form.account, to_account: form.toAccount });
     else if (form.type === "transfer") Object.assign(body, { envelope: form.envelope, to_envelope: form.toEnvelope });
     else Object.assign(body, { envelope: form.envelope, account: form.account });
+    // A deposit may hand out an income or a payday that was already received.
+    if (form.otherIncome) body.other_income = form.otherIncome;
+    if (form.paydayActual) body.payday_actual = form.paydayActual;
     return run(async () => putMoved(await api.recordOperation(body)), transfer ? "Не удалось перевести деньги" : "Не удалось записать операцию");
   }
 
@@ -472,9 +540,8 @@ export function createFamilyBudget(api) {
       const data = {
         name: form.name.trim() || "Новая цель",
         target: form.target,
-        saved: form.saved,
-        planned: form.planned,
-        payday: form.payday ? String(form.payday) : "",
+        ...(form.saved === undefined ? {} : { saved: form.saved }),
+        ...(form.schedule === undefined ? {} : { schedule: form.schedule, planned: 0, payday: "" }),
         due_date: dayToPb(form.dueDate)
       };
       put("goals", form.id
@@ -545,7 +612,7 @@ export function createFamilyBudget(api) {
         paidMonths: db.expense_payments.filter(payment => payment.expense === item.id).map(payment => payment.month).sort()
       })),
       balances: envelopes.value.map(item => ({ id: item.id, name: item.name, amount: item.amount, category: item.category })),
-      goals: allGoals.value.map(({ closedAt, ...goal }) => goal),
+      goals: allGoals.value.map(({ closedAt, updated, ...goal }) => goal),
       // The old app knows only purchases and deposits: a transfer becomes both.
       purchases: [...db.operations]
         // Accounts are unknown there; a transfer between them leaves envelopes as they are.
@@ -571,13 +638,15 @@ export function createFamilyBudget(api) {
     demo: Boolean(api.demo),
     db, user, phase, loadError, online, saving, status, month, toast,
     household, isOwner, expenses, envelopes, archivedEnvelopes, envelopeById,
-    accounts, archivedAccounts, accountById, accountsTotal, operations, operationGroups,
-    quickEnvelopes, goals, closedGoals, calc, current, autoWorkdays, workdaysManual, categoryTotals, monthFlow,
+    accounts, archivedAccounts, accountById, accountsTotal, operations, operationGroups, otherIncome,
+    goals, closedGoals, calc, calendarPaydays, current, paydayAt, getPaydayActual, getPaydayBalance, getPaydayGoalProgress, getGoalScheduleProgress,
+    goalFundingSources, autoWorkdays, workdaysManual, categoryTotals, monthFlow,
     members, invites, lastChange,
     attach, detach, start, login, join, logout, notify, backup,
-    updateHousehold, saveWorkdays, togglePaid, saveExpense, deleteExpense, saveEnvelope, setEnvelopeArchived,
+    updateHousehold, savePaydayActual, saveOtherIncome, contributeIncomeToGoal, undoPaydayGoalPlan,
+    saveWorkdays, isExpensePaid, togglePaid, saveExpense, deleteExpense, saveEnvelope, setEnvelopeArchived, moveEnvelope,
     saveAccount, setAccountArchived,
-    recordOperation, undoOperation, saveGoal, setGoalClosed, deleteGoal,
+    recordOperation, undoOperation, saveGoal, setGoalClosed, deleteGoal, moveGoal,
     createInvite, deleteInvite, removeMember, renameMe, changePassword
   });
 }

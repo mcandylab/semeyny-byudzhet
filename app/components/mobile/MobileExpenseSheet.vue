@@ -14,6 +14,10 @@ const form = reactive({
   payday: item?.payday || props.data?.payday || 20,
   paid: Boolean(item?.paid)
 });
+const paidMonth = computed(() => budget.calendarPaydays.find(pay => pay.payday === form.payday).month);
+watch(paidMonth, period => {
+  form.paid = Boolean(item && budget.isExpensePaid(item.id, period));
+});
 const confirming = ref(false);
 const busy = ref(false);
 const canSave = computed(() => form.name.trim() && !busy.value);
@@ -21,7 +25,7 @@ const canSave = computed(() => form.name.trim() && !busy.value);
 async function save() {
   if (!canSave.value) return;
   busy.value = true;
-  const done = await budget.saveExpense({ id: item?.id, ...form, amount: parseAmount(form.amount) });
+  const done = await budget.saveExpense({ id: item?.id, ...form, amount: parseAmount(form.amount), paidMonth: paidMonth.value });
   busy.value = false;
   if (done) emit("done", item ? "Изменения сохранены" : "Расход добавлен");
 }

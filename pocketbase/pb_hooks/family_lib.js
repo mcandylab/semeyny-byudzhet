@@ -124,6 +124,31 @@ function round2(value) {
   return Math.round(value * 100) / 100;
 }
 
+function validateGoalSchedule(record) {
+  const schedule = JSON.parse(record.getString("schedule") || "null");
+  if (schedule === null) return;
+  if (!Array.isArray(schedule)) throw new BadRequestError("Укажите даты и суммы взносов");
+  const ids = new Set();
+  const entries = schedule.map((item, index) => {
+    const id = item?.id || `entry-${index + 1}`;
+    const date = item?.date;
+    const value = new Date(`${date}T00:00:00.000Z`);
+    const cents = Math.round(item?.amount * 100);
+    if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date.startsWith("0000")
+      || !Number.isFinite(value.valueOf()) || value.toISOString().slice(0, 10) !== date
+      || typeof item.amount !== "number" || !Number.isSafeInteger(cents) || cents <= 0) {
+      throw new BadRequestError("Укажите дату и положительную сумму для каждого взноса");
+    }
+    if (typeof id !== "string" || !/^[a-zA-Z0-9-]{1,60}$/.test(id) || ids.has(id)) {
+      throw new BadRequestError("Проверьте список взносов");
+    }
+    ids.add(id);
+    return { id, date, amount: cents / 100 };
+  });
+  entries.sort((a, b) => a.date.localeCompare(b.date));
+  record.set("schedule", entries);
+}
+
 // "12 450 ₽" without Intl, which the JS runtime of PocketBase does not localize.
 function rubles(value) {
   const [whole, cents] = String(round2(Math.abs(value))).split(".");
@@ -145,6 +170,12 @@ function ownRecord(app, auth, collection, id, missing) {
 const ownEnvelope = (app, auth, id) => ownRecord(app, auth, "envelopes", id, "Конверт не найден");
 const ownAccount = (app, auth, id) => ownRecord(app, auth, "accounts", id, "Счёт не найден");
 
+// "Карта Visa · *3100": the name with the subtitle, as the history shows it.
+function accountLabel(account) {
+  const subtitle = account.getString("subtitle");
+  return (account.getString("name") + (subtitle ? ` · ${subtitle}` : "")).slice(0, 120);
+}
+
 // The first account of the household that is not archived: where money goes
 // when nobody said where (agents, operations recorded before accounts existed).
 function mainAccount(app, householdId) {
@@ -156,6 +187,43 @@ function mainAccount(app, householdId) {
 // The account named in a request, or the main one when none is named.
 function chosenAccount(app, auth, id) {
   return id ? ownAccount(app, auth, id) : mainAccount(app, auth.getString("household"));
+}
+
+function moveListItem(app, auth, collection, { id, target, side }, groupOf, missingMessage) {
+  if (id === target || !["before", "after"].includes(side)) throw new BadRequestError("Выберите новое место");
+  const updated = [];
+  app.runInTransaction((txApp) => {
+    const items = txApp.findRecordsByFilter(collection, "household = {:household}", "position,created,id", 0, 0,
+      { household: auth.getString("household") });
+    const dragged = items.find(item => item.id === id);
+    const group = dragged ? groupOf(dragged) : null;
+    if (group === null) throw new NotFoundError(missingMessage);
+    const sameGroup = item => groupOf(item) === group;
+    const ordered = items.filter(item => sameGroup(item) && item.id !== id);
+    const index = ordered.findIndex(item => item.id === target);
+    if (index === -1) throw new BadRequestError("Порядок изменился. Попробуйте ещё раз");
+    ordered.splice(index + (side === "after" ? 1 : 0), 0, dragged);
+
+    // Keep the saved slots of the other groups when filling this group's slots.
+    let slot = 0;
+    items.forEach((item, position) => {
+      const record = sameGroup(item) ? ordered[slot++] : item;
+      if (record.getInt("position") === position) return;
+      record.set("position", position);
+      txApp.save(record);
+      updated.push(record);
+    });
+  });
+  return updated;
+}
+
+function moveEnvelope(app, auth, form) {
+  return moveListItem(app, auth, "envelopes", form,
+    item => item.getBool("archived") ? null : item.getFloat("balance") === 0, "Конверт не найден");
+}
+
+function moveGoal(app, auth, form) {
+  return moveListItem(app, auth, "goals", form, item => item.getBool("closed"), "Цель не найдена");
 }
 
 // Adds `change` to the balance of an envelope or an account that is not archived.
@@ -197,11 +265,20 @@ function recordOperation(app, auth, body) {
   if (!/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(date)) throw new BadRequestError("Укажите дату операции");
   const days = type === "purchase" ? Math.round(Number(body.days) || 0) : 0;
   if (days < 0 || days > 366) throw new BadRequestError("Дней покупки: от 0 до 366");
-  const name = String(body.name || "").trim().slice(0, 200) || OPERATION_NAMES[type];
+  const name = String(body.name || "").trim().slice(0, 200);
+  const incomeId = String(body.other_income || "");
+  const paydayId = String(body.payday_actual || "");
+  if ((incomeId || paydayId) && type !== "deposit") throw new BadRequestError("Доход можно распределить только пополнением конверта");
 
   const parts = { operation: null, envelope: null, toEnvelope: null, account: null, toAccount: null };
   app.runInTransaction((txApp) => {
     const operation = new Record(txApp.findCollectionByNameOrId("operations"));
+    const source = resolveAllocationSource(txApp, auth, incomeId, paydayId, amount);
+    if (source.income) operation.set("other_income", source.income.id);
+    if (source.payday) {
+      operation.set("payday_actual", source.payday.id);
+      operation.set("payday_deposit", true);
+    }
     if (type === "account_transfer") {
       parts.account = ownAccount(txApp, auth, body.account);
       parts.toAccount = ownAccount(txApp, auth, body.to_account);
@@ -231,14 +308,14 @@ function recordOperation(app, auth, body) {
     }
     if (parts.account) {
       operation.set("account", parts.account.id);
-      operation.set("account_name", parts.account.getString("name"));
+      operation.set("account_name", accountLabel(parts.account));
     }
     if (parts.toAccount) {
       operation.set("to_account", parts.toAccount.id);
-      operation.set("to_account_name", parts.toAccount.getString("name"));
+      operation.set("to_account_name", accountLabel(parts.toAccount));
     }
     operation.set("type", type);
-    operation.set("name", name);
+    operation.set("name", name || source.name || OPERATION_NAMES[type]);
     operation.set("amount", amount);
     operation.set("days", days);
     operation.set("date", `${date} 00:00:00.000Z`);
@@ -329,6 +406,231 @@ function refuseDeleteWithHistory(app, record) {
   if (app.findRecordsByFilter("operations", filter, "", 1, 0, { id: record.id }).length) {
     throw new BadRequestError(`У ${accounts ? "счёта" : "конверта"} «${record.getString("name")}» есть операции, его можно только убрать в архив`);
   }
+}
+
+// The same top-up can only come from one payday. Save the receipt and the
+// deposit assignments together, without changing any envelope balances.
+function savePaydayActual(app, auth, body) {
+  const { month, payday, received, goalsAllocated, depositIds, updated } = body;
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || !["5", "20"].includes(payday)) {
+    throw new BadRequestError("Выберите выплату");
+  }
+  if (![received, goalsAllocated].every(amount => Number.isFinite(amount) && amount >= 0 && amount <= 100000000)) {
+    throw new BadRequestError("Укажите суммы от 0 до 100 000 000 ₽");
+  }
+  if (!Array.isArray(depositIds) || !depositIds.every(id => typeof id === "string" && /^[a-z0-9]{15}$/.test(id))) {
+    throw new BadRequestError("Проверьте выбранные пополнения");
+  }
+
+  const household = auth.getString("household");
+  const selected = new Set(depositIds);
+  const operations = [];
+  let actual;
+  app.runInTransaction((txApp) => {
+    [actual] = txApp.findRecordsByFilter(
+      "payday_actuals", "household = {:household} && month = {:month} && payday = {:payday}", "", 1, 0,
+      { household, month, payday }
+    );
+    if ((actual ? actual.getString("updated") : "") !== updated) {
+      throw new BadRequestError("Выплата изменилась. Откройте её заново");
+    }
+    if (!actual) {
+      actual = new Record(txApp.findCollectionByNameOrId("payday_actuals"));
+      actual.set("household", household);
+      actual.set("month", month);
+      actual.set("payday", payday);
+    }
+    actual.set("received", round2(received));
+    actual.set("goals_allocated", round2(goalsAllocated));
+    txApp.save(actual);
+
+    const assigned = txApp.findRecordsByFilter("operations", "payday_actual = {:id}", "", 0, 0, { id: actual.id });
+    for (const operation of assigned) {
+      if (selected.delete(operation.id) || operation.getBool("payday_deposit")) continue;
+      operation.set("payday_actual", "");
+      txApp.save(operation);
+      operations.push(operation);
+    }
+    for (const id of selected) {
+      const [operation] = txApp.findRecordsByFilter(
+        "operations", "id = {:id} && type = 'deposit' && envelope.household = {:household}", "", 1, 0,
+        { id, household }
+      );
+      if (!operation) throw new BadRequestError("Одно из пополнений больше недоступно");
+      if (operation.getString("payday_actual")) throw new BadRequestError("Одно из пополнений уже учтено в другой выплате");
+      if (operation.getString("other_income")) throw new BadRequestError("Одно из пополнений уже учтено в другом доходе");
+      operation.set("payday_actual", actual.id);
+      txApp.save(operation);
+      operations.push(operation);
+    }
+  });
+  return { actual, operations };
+}
+
+function ownOtherIncome(app, auth, id) {
+  const household = auth.getString("household");
+  const [income] = app.findRecordsByFilter("other_income", "id = {:id} && household = {:household}", "", 1, 0, { id, household });
+  if (!income) throw new NotFoundError("Доход не найден");
+  return income;
+}
+
+function allocatedOtherIncome(app, id) {
+  const deposits = app.findRecordsByFilter("operations", "other_income = {:id} && type = 'deposit'", "", 0, 0, { id });
+  const contributions = app.findRecordsByFilter("income_goal_contributions", "income = {:id}", "", 0, 0, { id });
+  return [...deposits, ...contributions].reduce((sum, item) => sum + Math.round(item.getFloat("amount") * 100), 0) / 100;
+}
+
+function requireAvailableIncome(app, income, amount) {
+  const available = round2(income.getFloat("amount") - allocatedOtherIncome(app, income.id));
+  if (amount > available) throw new BadRequestError(`В этом доходе доступно только ${rubles(available)}`);
+}
+
+function resolveAllocationSource(app, auth, incomeId, paydayId, amount) {
+  if (incomeId && paydayId) throw new BadRequestError("Выберите один источник денег");
+  if (incomeId) {
+    const income = ownOtherIncome(app, auth, incomeId);
+    requireAvailableIncome(app, income, amount);
+    return { income, name: `Из дохода «${income.getString("source")}»` };
+  }
+  if (paydayId) {
+    const household = auth.getString("household");
+    const [payday] = app.findRecordsByFilter(
+      "payday_actuals", "id = {:id} && household = {:household}", "", 1, 0, { id: paydayId, household }
+    );
+    if (!payday) throw new NotFoundError("Выплата не найдена");
+    requireAvailablePayday(app, payday, amount);
+    return { payday, name: `Из выплаты ${payday.getString("payday")}-го` };
+  }
+  return {};
+}
+
+function requireAvailablePayday(app, actual, amount) {
+  const payments = app.findRecordsByFilter(
+    "expense_payments", "month = {:month} && expense.household = {:household} && expense.payday = {:payday}", "", 0, 0,
+    { month: actual.getString("month"), household: actual.getString("household"), payday: actual.getString("payday") }
+  );
+  const paid = payments.map(item => app.findRecordById("expenses", item.getString("expense")));
+  const filter = "payday_actual = {:id}";
+  const params = { id: actual.id };
+  const envelopes = app.findRecordsByFilter("operations", filter + " && type = 'deposit'", "", 0, 0, params);
+  const goals = app.findRecordsByFilter("payday_goal_contributions", filter, "", 0, 0, params);
+  const committed = [...paid, ...envelopes, ...goals]
+    .reduce((sum, item) => sum + Math.round(item.getFloat("amount") * 100), Math.round(actual.getFloat("goals_allocated") * 100));
+  const available = Math.max(0, Math.round(actual.getFloat("received") * 100) - committed);
+  if (Math.round(amount * 100) > available) throw new BadRequestError(`В этой выплате доступно только ${rubles(available / 100)}`);
+}
+
+function contributeIncomeToGoal(app, auth, body) {
+  const amount = round2(body.amount);
+  if (!Number.isFinite(body.amount) || body.amount > 100000000 || amount <= 0) {
+    throw new BadRequestError("Укажите сумму от 0,01 до 100 000 000 ₽");
+  }
+  const household = auth.getString("household");
+  const goalId = String(body.goal || "");
+  const incomeId = String(body.income || "");
+  const paydayId = String(body.payday_actual || "");
+  const fromPlan = body.plan_amount != null;
+  const entryId = String(body.schedule_entry || "");
+  if (!incomeId && !paydayId) throw new BadRequestError("Выберите источник денег");
+  if (fromPlan && (!paydayId || incomeId || entryId || !Number.isFinite(body.plan_amount) || round2(body.plan_amount) < amount)) {
+    throw new BadRequestError("Проверьте сумму по плану выплаты");
+  }
+  let contribution;
+  let goal;
+  app.runInTransaction((txApp) => {
+    [goal] = txApp.findRecordsByFilter("goals", "id = {:id} && household = {:household}", "", 1, 0, { id: goalId, household });
+    if (!goal) throw new NotFoundError("Цель не найдена");
+    if (goal.getBool("closed")) throw new BadRequestError("Эта цель закрыта");
+    const schedule = JSON.parse(goal.getString("schedule") || "null");
+    const dated = Array.isArray(schedule);
+    if (entryId || (fromPlan && dated)) {
+      if (body.expected?.updated !== goal.getString("updated") || body.expected?.saved !== goal.getFloat("saved")) {
+        throw new BadRequestError("Цель изменилась. Откройте перевод заново");
+      }
+    }
+    if (entryId) {
+      const entry = dated && schedule.find((item, index) => (item.id || `entry-${index + 1}`) === entryId);
+      if (!entry) throw new NotFoundError("Взнос не найден");
+      const params = { entry: entryId, goal: goalId };
+      const filter = "schedule_entry = {:entry} && goal = {:goal}";
+      const fromPaydays = txApp.findRecordsByFilter("payday_goal_contributions", filter, "", 0, 0, params);
+      const fromIncome = txApp.findRecordsByFilter("income_goal_contributions", filter, "", 0, 0, params);
+      const paid = [...fromPaydays, ...fromIncome].reduce((total, item) => total + Math.round(item.getFloat("amount") * 100), 0);
+      if (Math.round(amount * 100) + paid > Math.round(entry.amount * 100)) {
+        throw new BadRequestError("Сумма превышает остаток взноса");
+      }
+    }
+    if (fromPlan) {
+      const filter = "payday_actual = {:payday} && goal = {:goal} && payday_actual.household = {:household}";
+      const payments = txApp.findRecordsByFilter("payday_goal_contributions",
+        dated ? filter + " && schedule_entry = ''" : filter, "", 0, 0,
+        { payday: paydayId, goal: goalId, household });
+      const paid = payments.reduce((total, record) => total + Math.round(record.getFloat("amount") * 100), 0);
+      const remaining = Math.round(body.plan_amount * 100) - paid;
+      contribution = payments.find(record => record.getBool("from_plan"));
+      if (remaining <= 0 && contribution) return;
+      if (remaining !== Math.round(amount * 100)) throw new BadRequestError("Взносы изменились. Откройте перевод заново");
+    }
+    const source = resolveAllocationSource(txApp, auth, incomeId, paydayId, amount);
+    goal.set("saved", round2(goal.getFloat("saved") + amount));
+    txApp.save(goal);
+    contribution ||= new Record(txApp.findCollectionByNameOrId(source.payday ? "payday_goal_contributions" : "income_goal_contributions"));
+    if (source.payday) contribution.set("payday_actual", source.payday.id);
+    else contribution.set("income", source.income.id);
+    contribution.set("goal", goal.id);
+    contribution.set("goal_name", goal.getString("name"));
+    contribution.set("amount", round2(contribution.getFloat("amount") + amount));
+    if (fromPlan) contribution.set("from_plan", true);
+    if (entryId) contribution.set("schedule_entry", entryId);
+    txApp.save(contribution);
+  });
+  return { contribution, goal };
+}
+
+function undoPaydayGoalPlan(app, auth, id, expectedAmount) {
+  const household = auth.getString("household");
+  let goal;
+  app.runInTransaction((txApp) => {
+    const [contribution] = txApp.findRecordsByFilter("payday_goal_contributions",
+      "id = {:id} && from_plan = true && payday_actual.household = {:household}", "", 1, 0, { id, household });
+    if (!contribution) throw new NotFoundError("Пополнение не найдено");
+    const amount = contribution.getFloat("amount");
+    if (amount !== expectedAmount) throw new BadRequestError("Взносы изменились. Откройте отмену заново");
+    [goal] = txApp.findRecordsByFilter("goals", "id = {:id} && household = {:household}", "", 1, 0,
+      { id: contribution.getString("goal"), household });
+    if (!goal) throw new NotFoundError("Цель не найдена");
+    const saved = goal.getFloat("saved");
+    if (amount > saved) throw new BadRequestError("На цели осталось меньше суммы этого пополнения");
+    goal.set("saved", round2(saved - amount));
+    txApp.save(goal);
+    txApp.delete(contribution);
+  });
+  return { goal };
+}
+
+function updateOtherIncome(app, auth, id, body) {
+  const { source, amount, date } = body;
+  const name = String(source || "").trim();
+  const rounded = round2(amount);
+  if (!name || name.length > 120) throw new BadRequestError("Укажите источник дохода");
+  if (!Number.isFinite(amount) || amount > 100000000 || rounded <= 0) throw new BadRequestError("Укажите сумму от 0,01 до 100 000 000 ₽");
+  if (typeof date !== "string" || !/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(date)) {
+    throw new BadRequestError("Укажите дату дохода");
+  }
+  const day = new Date(`${date}T00:00:00.000Z`);
+  if (!Number.isFinite(day.valueOf()) || day.toISOString().slice(0, 10) !== date) throw new BadRequestError("Укажите дату дохода");
+
+  let income;
+  app.runInTransaction((txApp) => {
+    income = ownOtherIncome(txApp, auth, id);
+    const allocated = allocatedOtherIncome(txApp, income.id);
+    if (rounded < allocated) throw new BadRequestError(`Уже распределено ${rubles(allocated)}`);
+    income.set("source", name);
+    income.set("amount", rounded);
+    income.set("date", `${date} 00:00:00.000Z`);
+    txApp.save(income);
+  });
+  return income;
 }
 
 function categoryIds(app) {
@@ -448,6 +750,7 @@ function importBudget(app, data, replace) {
         target: item.target,
         saved: item.saved,
         planned: item.planned,
+        schedule: item.schedule || null,
         due_date: item.due_date ? `${item.due_date} 00:00:00.000Z` : "",
         payday: item.payday,
         closed: item.closed,
@@ -524,6 +827,7 @@ function exportBudget(app) {
       target: goal.getFloat("target"),
       saved: goal.getFloat("saved"),
       planned: goal.getFloat("planned"),
+      schedule: JSON.parse(goal.getString("schedule") || "null"),
       dueDate: dateOnly(goal.getString("due_date")),
       payday: Number(goal.getString("payday")) || 0,
       closed: goal.getBool("closed")
@@ -553,6 +857,7 @@ function exportBudget(app) {
 
 module.exports = {
   INVITE_HOURS,
+  contributeIncomeToGoal,
   createInvite,
   exportBudget,
   findUser,
@@ -560,11 +865,17 @@ module.exports = {
   generatePassword,
   importBudget,
   joinByInvite,
+  moveEnvelope,
+  moveGoal,
   normalizeUsername,
   ownerOf,
   recordOperation,
   refuseDeleteWithHistory,
+  savePaydayActual,
   setEnvelopeBalance,
   singleHousehold,
-  undoOperation
+  undoOperation,
+  undoPaydayGoalPlan,
+  updateOtherIncome,
+  validateGoalSchedule
 };

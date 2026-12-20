@@ -18,7 +18,8 @@ const extraColors = [
 const groups = [
   { title: "Старт и обзор", frames: [
     { title: "Вход", note: "Логин и пароль без почты или код приглашения от владельца", screen: "welcome" },
-    { title: "Обзор месяца", note: "Свободный остаток, обе выплаты, конверты и последние операции", screen: "home" },
+    { title: "Обзор месяца", note: "Выплаты, свободный остаток, карты и счета", screen: "home" },
+    { title: "Добавить доход", note: "Фактическая зарплата и поступления из других источников", screen: "home", sheet: "income" },
     { title: "Выбор месяца", note: "Шторка поверх обзора", screen: "home", sheet: "month" }
   ] },
   { title: "Выплаты", frames: [
@@ -40,8 +41,7 @@ const groups = [
     { title: "Куда уходит зарплата", note: "Категории расходов и нагрузка на каждую выплату", screen: "analytics" },
     { title: "Настройки", note: "Зарплата, десятина, рабочие дни и резервные копии", screen: "settings" },
     { title: "Семья", note: "Участники и одноразовые коды приглашения", screen: "settings", sheet: "family" },
-    { title: "Аккаунт", note: "Имя и смена пароля", screen: "settings", sheet: "account" },
-    { title: "Памятка", note: "Редактируемая заметка про кредитки", screen: "home", sheet: "note" }
+    { title: "Аккаунт", note: "Имя и смена пароля", screen: "settings", sheet: "account" }
   ] }
 ];
 

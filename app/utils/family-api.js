@@ -6,7 +6,8 @@ import PocketBase from "pocketbase";
 
 export const COLLECTIONS = [
   "households", "users", "categories", "expenses", "expense_payments",
-  "envelopes", "accounts", "operations", "goals", "workday_overrides", "invites"
+  "envelopes", "accounts", "operations", "goals", "workday_overrides",
+  "payday_actuals", "other_income", "income_goal_contributions", "payday_goal_contributions", "invites"
 ];
 // Categories are fixed by the schema; everything else can change on another device.
 const LIVE_COLLECTIONS = COLLECTIONS.filter(name => name !== "categories");
@@ -53,11 +54,20 @@ export function createPocketbaseApi(baseUrl) {
     update: (name, id, data) => pb.collection(name).update(id, data),
     remove: (name, id) => pb.collection(name).delete(id),
 
+    moveListItem: (collection, body) => pb.send(`/api/family/${collection}/move`, { method: "POST", body }),
     // Operations change balances of envelopes and accounts on the server in one transaction.
     recordOperation: body => pb.send("/api/family/operations", { method: "POST", body }),
     undoOperation: id => pb.send(`/api/family/operations/${encodeURIComponent(id)}`, { method: "DELETE" }),
     // A balance typed by hand: the difference comes from an account or goes back to it.
     setEnvelopeBalance: (id, body) => pb.send(`/api/family/envelopes/${encodeURIComponent(id)}/balance`, { method: "POST", body }),
+    savePaydayActual: body => pb.send("/api/family/payday-actual", { method: "PUT", body }),
+    updateOtherIncome: (id, body) => pb.send(`/api/family/other-income/${encodeURIComponent(id)}`, { method: "PATCH", body }),
+    contributeIncomeToGoal: body => pb.send(
+      `/api/family/${body.payday_actual ? "payday-actual" : "other-income"}/goal-contributions`, { method: "POST", body }
+    ),
+    undoPaydayGoalPlan: (id, amount) => pb.send(
+      `/api/family/payday-actual/goal-contributions/${encodeURIComponent(id)}`, { method: "DELETE", body: { amount } }
+    ),
 
     async changePassword(user, oldPassword, password) {
       await pb.collection("users").update(user.id, { oldPassword, password, passwordConfirm: password });

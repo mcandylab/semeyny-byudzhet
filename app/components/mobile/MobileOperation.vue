@@ -1,21 +1,20 @@
 <script setup>
-import { dayLabel, daysLabel } from "~/utils/family";
+import { daysLabel } from "~/utils/family";
 
 const props = defineProps({
-  item: { type: Object, required: true },
-  withDate: Boolean
+  item: { type: Object, required: true }
 });
 
 const deposit = computed(() => props.item.type === "deposit");
 const transfer = computed(() => props.item.type === "transfer" || props.item.type === "account_transfer");
+// The history of one account shows which way a transfer went (`amountSign`).
+const sign = computed(() => props.item.amountSign ?? (deposit.value ? "+" : transfer.value ? "" : "−"));
 const meta = computed(() => {
   const { item } = props;
-  const parts = [];
-  if (props.withDate) parts.push(dayLabel(item.date));
-  if (item.type === "account_transfer") parts.push(`«${item.account}» → «${item.toAccount}»`);
-  else if (item.type === "transfer") parts.push(`«${item.envelope}» → «${item.toEnvelope}»`);
-  else parts.push(`${deposit.value ? "в" : "из"} «${item.envelope}»`);
-  if (!transfer.value && item.account) parts.push(item.account);
+  if (item.type === "account_transfer") return `«${item.account}» → «${item.toAccount}»`;
+  if (item.type === "transfer") return `«${item.envelope}» → «${item.toEnvelope}»`;
+  const parts = [`${deposit.value ? "в" : "из"} «${item.envelope}»`];
+  if (item.account) parts.push(item.account);
   if (!deposit.value && item.days) parts.push(`на ${daysLabel(item.days)}`);
   return parts.join(" · ");
 });
@@ -30,8 +29,8 @@ const meta = computed(() => {
       <span class="m-row-title">{{ item.name }}</span>
       <span class="m-row-meta">{{ meta }}</span>
     </span>
-    <span class="m-row-amount" :class="{ 'm-row-amount--plus': deposit }">
-      <MobileMoney :value="item.amount" :sign="deposit ? '+' : transfer ? '' : '−'" />
+    <span class="m-row-amount" :class="{ 'm-row-amount--plus': sign === '+' }">
+      <MobileMoney :value="item.amount" :sign="sign" />
     </span>
   </span>
 </template>

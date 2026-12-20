@@ -38,6 +38,12 @@ onRecordCreateRequest((e) => {
   e.next();
 }, "invites");
 
+onRecordValidate((e) => {
+  const family = require(`${__hooks}/family_lib.js`);
+  family.validateGoalSchedule(e.record);
+  e.next();
+}, "goals");
+
 // Operations move money, so they change only through these routes: the operation
 // and the balances of envelopes and accounts are saved together (see recordOperation
 // in family_lib.js). The collection itself is read-only for the app
@@ -65,6 +71,41 @@ onRecordDelete((e) => {
   family.refuseDeleteWithHistory(e.app, e.record);
   e.next();
 }, "envelopes", "accounts");
+
+routerAdd("POST", "/api/family/envelopes/move", (e) => {
+  const family = require(`${__hooks}/family_lib.js`);
+  return e.json(200, family.moveEnvelope(e.app, e.auth, e.requestInfo().body || {}));
+}, $apis.requireAuth("users"), $apis.bodyLimit(16 * 1024));
+
+routerAdd("POST", "/api/family/goals/move", (e) => {
+  const family = require(`${__hooks}/family_lib.js`);
+  return e.json(200, family.moveGoal(e.app, e.auth, e.requestInfo().body || {}));
+}, $apis.requireAuth("users"), $apis.bodyLimit(16 * 1024));
+
+routerAdd("PUT", "/api/family/payday-actual", (e) => {
+  const family = require(`${__hooks}/family_lib.js`);
+  return e.json(200, family.savePaydayActual(e.app, e.auth, e.requestInfo().body));
+}, $apis.requireAuth("users"), $apis.bodyLimit(16 * 1024));
+
+routerAdd("PATCH", "/api/family/other-income/{id}", (e) => {
+  const family = require(`${__hooks}/family_lib.js`);
+  return e.json(200, family.updateOtherIncome(e.app, e.auth, e.request.pathValue("id"), e.requestInfo().body || {}));
+}, $apis.requireAuth("users"), $apis.bodyLimit(16 * 1024));
+
+routerAdd("POST", "/api/family/other-income/goal-contributions", (e) => {
+  const family = require(`${__hooks}/family_lib.js`);
+  return e.json(201, family.contributeIncomeToGoal(e.app, e.auth, e.requestInfo().body || {}));
+}, $apis.requireAuth("users"), $apis.bodyLimit(16 * 1024));
+
+routerAdd("POST", "/api/family/payday-actual/goal-contributions", (e) => {
+  const family = require(`${__hooks}/family_lib.js`);
+  return e.json(201, family.contributeIncomeToGoal(e.app, e.auth, e.requestInfo().body || {}));
+}, $apis.requireAuth("users"), $apis.bodyLimit(16 * 1024));
+
+routerAdd("DELETE", "/api/family/payday-actual/goal-contributions/{id}", (e) => {
+  const family = require(`${__hooks}/family_lib.js`);
+  return e.json(200, family.undoPaydayGoalPlan(e.app, e.auth, e.request.pathValue("id"), e.requestInfo().body?.amount));
+}, $apis.requireAuth("users"), $apis.bodyLimit(16 * 1024));
 
 function familyCommand(use, short, run) {
   const command = new Command({ use, short, run });

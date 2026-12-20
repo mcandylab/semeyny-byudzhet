@@ -6,6 +6,7 @@ import PocketBase from "pocketbase";
 import { calculate, currentPayday, dateKey } from "../app/utils/budget.js";
 import { CATEGORY_META, accountKind } from "../app/utils/family.js";
 import { planFromRecords } from "../app/utils/family-plan.js";
+import { actualPaydayBalance } from "../app/utils/payday-actual.js";
 
 const PLAN_COLLECTIONS = ["households", "categories", "expenses", "envelopes", "goals", "workday_overrides"];
 const TYPE_LABELS = { purchase: "покупка", deposit: "пополнение", transfer: "перевод между конвертами", account_transfer: "перевод между счетами" };
@@ -82,6 +83,7 @@ export function createBudget({ url, username, password, timeZone }) {
   const accountOut = record => ({
     id: record.id,
     name: record.name,
+    ...(record.subtitle ? { subtitle: record.subtitle } : {}),
     balance: record.balance || 0,
     kind: accountKind(record.kind).label.toLowerCase(),
     ...(record.archived ? { archived: true } : {})
@@ -113,11 +115,14 @@ export function createBudget({ url, username, password, timeZone }) {
     const lower = query.toLowerCase();
     const byId = records.find(item => item.id === query);
     if (byId) return byId;
-    const exact = active.filter(item => item.name.trim().toLowerCase() === lower);
+    // An account may have a subtitle, like the last digits of a card: it finds the account too.
+    const texts = item => [item.name, item.subtitle, item.subtitle && `${item.name} · ${item.subtitle}`].filter(Boolean).map(text => text.trim().toLowerCase());
+    const exact = active.filter(item => texts(item).includes(lower));
     if (exact.length === 1) return exact[0];
-    const partial = active.filter(item => item.name.toLowerCase().includes(lower));
+    const partial = active.filter(item => texts(item).some(text => text.includes(lower)));
     if (exact.length === 0 && partial.length === 1) return partial[0];
-    const names = (exact.length > 1 ? exact : partial.length > 1 ? partial : active).map(item => `«${item.name}»`).join(", ");
+    const names = (exact.length > 1 ? exact : partial.length > 1 ? partial : active)
+      .map(item => `«${item.name}${item.subtitle ? ` · ${item.subtitle}` : ""}»`).join(", ");
     throw new BudgetError(exact.length > 1 || partial.length > 1
       ? `Под «${query}» подходят несколько ${many}: ${names}. Уточните название`
       : `${what[0].toUpperCase()}${what.slice(1)} «${query}» не найден. Есть: ${names}`);
@@ -131,6 +136,23 @@ export function createBudget({ url, username, password, timeZone }) {
     ...[result.envelope, result.toEnvelope].filter(Boolean).map(item => ({ envelope: item.name, balance: item.balance })),
     ...[result.account, result.toAccount].filter(Boolean).map(item => ({ account: item.name, balance: item.balance }))
   ];
+
+  // What is left of the money that really came on a payday, as the home screen shows it.
+  async function receivedOn(payday, expenses) {
+    const [actual] = await pb.collection("payday_actuals").getFullList({
+      filter: pb.filter("month = {:month} && payday = {:payday}", { month: payday.month, payday: String(payday.payday) })
+    });
+    if (!actual) return null;
+    const ofPayday = pb.filter("payday_actual = {:id}", { id: actual.id });
+    const [payments, operations, contributions] = await Promise.all([
+      pb.collection("expense_payments").getFullList({ batch: 500, filter: pb.filter("month = {:month}", { month: payday.month }) }),
+      pb.collection("operations").getFullList({ batch: 500, filter: ofPayday }),
+      pb.collection("payday_goal_contributions").getFullList({ batch: 500, filter: ofPayday })
+    ]);
+    const paidKeys = new Set(payments.map(item => `${item.expense}:${item.month}`));
+    const balance = actualPaydayBalance(actual, expenses, paidKeys, operations, contributions);
+    return { amount: balance.received, paidExpenses: balance.paid, toEnvelopes: balance.deposits, toGoals: balance.goals, left: balance.remaining };
+  }
 
   return {
     today,
@@ -160,6 +182,7 @@ export function createBudget({ url, username, password, timeZone }) {
           })),
           goalsTotal: payday.goalAllocated,
           freeAfterGoals: payday.afterGoals,
+          received: await receivedOn(payday, records.expenses),
           food: { budget: payday.foodBudget, days: payday.foodDays, perDay: payday.foodDaily, period: payday.foodPeriod }
         },
         expenses: plan.expenses.filter(item => item.payday === payday.payday).map(item => ({
@@ -169,7 +192,7 @@ export function createBudget({ url, username, password, timeZone }) {
           total: round2(plan.balances.reduce((total, item) => total + item.amount, 0)),
           count: plan.balances.length
         },
-        accounts: records.accounts.filter(item => !item.archived).map(item => ({ name: item.name, balance: item.balance || 0 }))
+        accounts: records.accounts.filter(item => !item.archived).map(item => ({ name: item.name, ...(item.subtitle ? { subtitle: item.subtitle } : {}), balance: item.balance || 0 }))
       };
     }),
 
@@ -248,6 +271,7 @@ export function createBudget({ url, username, password, timeZone }) {
           left: Math.max(0, (goal.target || 0) - (goal.saved || 0)),
           plannedPerMonth: goal.planned || 0,
           payday: Number(goal.payday) || null,
+          ...(Array.isArray(goal.schedule) ? { schedule: goal.schedule } : {}),
           dueDate: day(goal.due_date) || null,
           ...(goal.closed ? { closed: true, closedAt: day(goal.closed_at || goal.updated) } : {})
         }))

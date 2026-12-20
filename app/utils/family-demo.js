@@ -2,8 +2,10 @@
 // createPocketbaseApi. The design pages (/mobile) use it, so they show every
 // screen without a server, and nothing typed there is saved anywhere.
 
-import { dateKey } from "./budget";
-import { CATEGORY_META, dayToPb, monthKey } from "./family";
+import { currentPayday, dateKey, normalizeGoalSchedule } from "./budget";
+import { accountLabel, byPosition, CATEGORY_META, dayToPb, monthKey } from "./family";
+import { otherIncomeBalances } from "./other-income";
+import { actualPaydayBalance, paydayGoalProgress } from "./payday-actual";
 
 const clone = value => JSON.parse(JSON.stringify(value));
 const stamp = (date = new Date()) => date.toISOString().replace("T", " ");
@@ -24,6 +26,11 @@ function fail(message) {
 function snapshot() {
   const household = "demohousehold01";
   const month = monthKey();
+  const current = currentPayday({ settings: { salary: 180000 }, expenses: [], balances: [], goals: [] }, dateKey(new Date()));
+  const actual = {
+    id: "demoactual00001", household, month: current.month, payday: String(current.payday),
+    received: current.salary, goals_allocated: 9000, updated: stamp()
+  };
   const categories = Object.entries(CATEGORY_META).map(([code, meta], position) => ({ id: `cat_${code}`, code, name: meta.label, position }));
   const rows = (list, extra) => list.map((item, position) => ({ id: item.id, household, position, created: stamp(), updated: stamp(), ...extra(item) }));
 
@@ -53,8 +60,8 @@ function snapshot() {
 
   // Together the accounts hold what the envelopes hold: 306 450 ₽.
   const accounts = rows([
-    { id: "demoaccount0001", name: "Зарплатная карта *4417", kind: "card", balance: 120450.6 },
-    { id: "demoaccount0002", name: "Накопительный счёт", kind: "account", balance: 175000 },
+    { id: "demoaccount0001", name: "Зарплатная карта", subtitle: "*4417", kind: "card", balance: 120450.6 },
+    { id: "demoaccount0002", name: "Накопления", subtitle: "Общий", kind: "account", balance: 175000 },
     { id: "demoaccount0003", name: "Наличные", kind: "cash", balance: 11000 }
   ], item => ({ ...item, archived: false }));
 
@@ -63,13 +70,13 @@ function snapshot() {
     const source = accounts.find(item => item.id === account);
     const created = new Date(Date.now() - ago * 86400000 - Number(id.slice(-2)) * 60000);
     return {
-      id, envelope, envelope_name: target.name, account, account_name: source.name, type, name, amount, days,
+      id, envelope, envelope_name: target.name, account, account_name: accountLabel(source), type, name, amount, days,
       date: daysAgo(ago), created_by: "demouserowner01", created: stamp(created), updated: stamp(created)
     };
   };
 
   return {
-    households: [{ id: household, name: "Семейный бюджет", salary: 180000, tithe_rate: 10, credit_note: "1. До 25-го закрываем весь долг по карте с льготным периодом — тогда без процентов.\n2. Вторую карту используем только для продуктов и бензина.\n3. Кредитный лимит не трогаем, пока в «Подушке» меньше 150 000 ₽.", created: stamp(), updated: stamp() }],
+    households: [{ id: household, name: "Семейный бюджет", salary: 180000, tithe_rate: 10, created: stamp(), updated: stamp() }],
     users: [
       { id: "demouserowner01", username: "anna", name: "Анна", role: "owner", household, created: stamp(), updated: stamp() },
       { id: "demousermember1", username: "sergey", name: "Сергей", role: "member", household, created: stamp(), updated: stamp() }
@@ -81,7 +88,7 @@ function snapshot() {
     accounts,
     operations: [
       operation("demooperation01", "demoenvelope003", "demoaccount0001", "purchase", "Продукты", 2339.4, 2, 0),
-      operation("demooperation02", "demoenvelope004", "demoaccount0001", "deposit", "Пополнение", 5000, 0, 1),
+      { ...operation("demooperation02", "demoenvelope004", "demoaccount0001", "deposit", "Пополнение", 5000, 0, 1), payday_actual: actual.id },
       operation("demooperation03", "demoenvelope006", "demoaccount0003", "purchase", "Бензин", 2200, 0, 1),
       operation("demooperation04", "demoenvelope003", "demoaccount0001", "purchase", "Продукты", 1870, 1, 3),
       operation("demooperation05", "demoenvelope005", "demoaccount0003", "purchase", "Аптека", 939.9, 0, 3),
@@ -95,6 +102,10 @@ function snapshot() {
       { id: "demogoal0000005", name: "Зимняя резина", target: 48000, saved: 48000, planned: 0, payday: "", due_date: "", closed: true }
     ], item => ({ closed: false, ...item, due_date: dayToPb(item.due_date) })),
     workday_overrides: [],
+    payday_actuals: [actual],
+    other_income: [{ id: "demoincome00001", household, source: "Подработка", amount: 80000, date: daysAgo(0), created: stamp(), updated: stamp() }],
+    income_goal_contributions: [],
+    payday_goal_contributions: [],
     invites: []
   };
 }
@@ -103,6 +114,24 @@ export function createDemoApi({ signedIn = true } = {}) {
   const db = snapshot();
   let user = signedIn ? db.users[0] : null;
   const find = (name, id) => db[name].find(record => record.id === id) || fail("Запись не найдена");
+
+  function allocationSource(incomeId, paydayId, amount) {
+    if (incomeId && paydayId) fail("Выберите один источник денег");
+    if (incomeId) {
+      const income = find("other_income", incomeId);
+      const [balance] = otherIncomeBalances([income], db.operations, db.income_goal_contributions);
+      if (!(amount > 0) || amount > balance.remaining) fail("Сумма превышает доступный остаток дохода");
+      return { fields: { other_income: income.id }, name: `Из дохода «${income.source}»` };
+    }
+    if (paydayId) {
+      const actual = find("payday_actuals", paydayId);
+      const paidKeys = new Set(db.expense_payments.map(item => `${item.expense}:${item.month}`));
+      const balance = actualPaydayBalance(actual, db.expenses, paidKeys, db.operations, db.payday_goal_contributions);
+      if (!(amount > 0) || amount > balance.remaining) fail("Сумма превышает доступный остаток выплаты");
+      return { fields: { payday_actual: actual.id }, name: `Из выплаты ${actual.payday}-го` };
+    }
+    return { fields: {} };
+  }
 
   return {
     demo: true,
@@ -144,6 +173,102 @@ export function createDemoApi({ signedIn = true } = {}) {
       if (name === "expenses") db.expense_payments = db.expense_payments.filter(record => record.expense !== id);
     },
 
+    async moveListItem(name, { id, target, side }) {
+      const dragged = find(name, id);
+      const groupOf = name === "goals"
+        ? item => Boolean(item.closed)
+        : item => item.archived ? null : item.balance === 0;
+      const group = groupOf(dragged);
+      const sameGroup = item => groupOf(item) === group;
+      const records = [...db[name]].sort(byPosition);
+      const ordered = records.filter(item => sameGroup(item) && item.id !== id);
+      const index = ordered.findIndex(item => item.id === target);
+      if (group === null || index === -1 || !["before", "after"].includes(side)) fail("Порядок изменился");
+      ordered.splice(index + (side === "after" ? 1 : 0), 0, dragged);
+      let slot = 0;
+      return clone(records.flatMap((item, position) => {
+        const record = sameGroup(item) ? ordered[slot++] : item;
+        if (record.position === position) return [];
+        Object.assign(record, { position, updated: stamp() });
+        return [record];
+      }));
+    },
+
+    async savePaydayActual({ month, payday, received, goalsAllocated, depositIds, updated }) {
+      let actual = db.payday_actuals.find(record => record.month === month && record.payday === payday);
+      if ((actual?.updated || "") !== updated) fail("Выплата изменилась. Откройте её заново");
+      const selected = depositIds.map(id => find("operations", id));
+      if (selected.some(item => item.type !== "deposit" || item.other_income || (item.payday_actual && item.payday_actual !== actual?.id))) {
+        fail("Одно из пополнений больше недоступно");
+      }
+      if (!actual) {
+        actual = { id: newId(), household: db.households[0].id, month, payday };
+        db.payday_actuals.push(actual);
+      }
+      Object.assign(actual, { received, goals_allocated: goalsAllocated, updated: stamp() });
+      const operations = db.operations.filter(item => !item.payday_deposit && (item.payday_actual === actual.id || selected.includes(item)));
+      for (const item of operations) item.payday_actual = selected.includes(item) ? actual.id : "";
+      return clone({ actual, operations });
+    },
+
+    async updateOtherIncome(id, { source, amount, date }) {
+      const record = find("other_income", id);
+      const [income] = otherIncomeBalances([record], db.operations, db.income_goal_contributions);
+      if (amount < income.allocated) fail("Нельзя уменьшить доход ниже уже распределённой суммы");
+      return clone(Object.assign(record, { source, amount, date: dayToPb(date), updated: stamp() }));
+    },
+
+    async contributeIncomeToGoal({ income, payday_actual, goal, amount, plan_amount, schedule_entry, expected }) {
+      const target = find("goals", goal);
+      if (target.closed) fail("Эта цель закрыта");
+      if (!income && !payday_actual) fail("Выберите источник денег");
+      const schedule = normalizeGoalSchedule(target.schedule);
+      if (schedule_entry || (plan_amount != null && schedule)) {
+        if (expected?.updated !== target.updated || expected?.saved !== (target.saved || 0)) fail("Цель изменилась. Откройте перевод заново");
+      }
+      if (schedule_entry) {
+        const entry = schedule?.find(item => item.id === schedule_entry);
+        if (!entry) fail("Взнос не найден");
+        const paid = [...db.payday_goal_contributions, ...db.income_goal_contributions]
+          .filter(item => item.goal === goal && item.schedule_entry === schedule_entry)
+          .reduce((total, item) => total + Math.round(item.amount * 100), 0);
+        if (paid + Math.round(amount * 100) > Math.round(entry.amount * 100)) fail("Сумма превышает остаток взноса");
+      }
+      let marked;
+      if (plan_amount != null) {
+        if (!payday_actual || income || schedule_entry || !Number.isFinite(plan_amount) || plan_amount < amount) fail("Проверьте сумму по плану выплаты");
+        const progress = paydayGoalProgress(payday_actual, goal, plan_amount, db.payday_goal_contributions, Boolean(schedule));
+        marked = progress.marked;
+        if (!progress.remaining && marked) return clone({ contribution: marked, goal: target });
+        if (progress.remaining !== amount) fail("Взносы изменились. Откройте перевод заново");
+      }
+      allocationSource(income, payday_actual, amount);
+      const created = stamp();
+      const source = payday_actual ? { payday_actual } : { income };
+      const contribution = marked || {
+        id: newId(), ...source, goal, goal_name: target.name, amount: 0, created,
+        ...(plan_amount != null ? { from_plan: true } : {}),
+        ...(schedule_entry ? { schedule_entry } : {})
+      };
+      contribution.amount = Math.round((contribution.amount + amount) * 100) / 100;
+      target.saved = Math.round(((target.saved || 0) + amount) * 100) / 100;
+      target.updated = created;
+      if (!marked) db[payday_actual ? "payday_goal_contributions" : "income_goal_contributions"].push(contribution);
+      return clone({ contribution, goal: target });
+    },
+
+    async undoPaydayGoalPlan(id, amount) {
+      const contribution = find("payday_goal_contributions", id);
+      if (!contribution.from_plan) fail("Пополнение не найдено");
+      if (contribution.amount !== amount) fail("Взносы изменились. Откройте отмену заново");
+      const goal = find("goals", contribution.goal);
+      if (amount > goal.saved) fail("На цели осталось меньше суммы этого пополнения");
+      goal.saved = Math.round((goal.saved - amount) * 100) / 100;
+      goal.updated = stamp();
+      db.payday_goal_contributions = db.payday_goal_contributions.filter(item => item.id !== id);
+      return clone({ goal });
+    },
+
     // The same rules as pb_hooks/family_lib.js: envelopes and accounts move together.
     async recordOperation(body) {
       const move = (record, change, what) => {
@@ -151,6 +276,8 @@ export function createDemoApi({ signedIn = true } = {}) {
         record.balance = Math.round((record.balance + change) * 100) / 100;
         record.updated = stamp();
       };
+      if ((body.other_income || body.payday_actual) && body.type !== "deposit") fail("Доход можно распределить только пополнением конверта");
+      const source = allocationSource(body.other_income, body.payday_actual, body.amount);
       const firstAccount = () => db.accounts.find(item => !item.archived) || fail("Сначала добавьте счёт");
       const parts = {};
       if (body.type === "account_transfer") {
@@ -175,11 +302,13 @@ export function createDemoApi({ signedIn = true } = {}) {
       }
       const names = { purchase: "Покупка", deposit: "Пополнение", transfer: "Перевод", account_transfer: "Перевод между счетами" };
       parts.operation = {
-        id: newId(), type: body.type, amount: body.amount, name: body.name || names[body.type], days: body.type === "purchase" ? body.days : 0,
+        id: newId(), type: body.type, amount: body.amount, name: body.name || source.name || names[body.type], days: body.type === "purchase" ? body.days : 0,
+        ...source.fields,
+        ...(body.payday_actual ? { payday_deposit: true } : {}),
         ...(parts.envelope ? { envelope: parts.envelope.id, envelope_name: parts.envelope.name } : {}),
         ...(parts.toEnvelope ? { to_envelope: parts.toEnvelope.id, to_envelope_name: parts.toEnvelope.name } : {}),
-        ...(parts.account ? { account: parts.account.id, account_name: parts.account.name } : {}),
-        ...(parts.toAccount ? { to_account: parts.toAccount.id, to_account_name: parts.toAccount.name } : {}),
+        ...(parts.account ? { account: parts.account.id, account_name: accountLabel(parts.account) } : {}),
+        ...(parts.toAccount ? { to_account: parts.toAccount.id, to_account_name: accountLabel(parts.toAccount) } : {}),
         date: dayToPb(body.date), created_by: user.id, created: stamp(), updated: stamp()
       };
       db.operations.push(parts.operation);

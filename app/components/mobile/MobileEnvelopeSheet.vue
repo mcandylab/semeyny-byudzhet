@@ -1,5 +1,6 @@
 <script setup>
-import { CATEGORY_META, fmt, parseAmount } from "~/utils/family";
+import { balanceOption, CATEGORY_META, fmt, parseAmount } from "~/utils/family";
+import MobileDestinationPicker from "./MobileDestinationPicker.vue";
 
 const props = defineProps({ data: { type: Object, default: null } });
 const emit = defineEmits(["close", "done"]);
@@ -25,6 +26,7 @@ const balanceChanged = computed(() => Boolean(change.value));
 // from an account or puts it back there.
 const accountId = ref(budget.accounts[0]?.id || "");
 const account = computed(() => budget.accountById[accountId.value]);
+const accountOptions = computed(() => budget.accounts.map(balanceOption));
 const accountShort = computed(() => change.value < 0 && account.value && -change.value > account.value.amount);
 const canSave = computed(() => form.name.trim() && !busy.value && (!balanceChanged.value || (account.value && !accountShort.value)));
 
@@ -62,25 +64,18 @@ async function archive() {
       <span class="m-field-label">{{ item ? 'Сейчас в конверте' : 'Сколько кладём сейчас' }}</span>
       <span class="m-amount-input"><input v-model="form.amount" inputmode="decimal" placeholder="0" aria-label="Остаток в рублях" :readonly="item?.archived"><span>₽</span></span>
     </label>
-    <div v-if="balanceChanged" class="m-field">
-      <span class="m-field-label">{{ change > 0 ? `+${fmt(change)} ₽ добавятся на счёт` : `−${fmt(change)} ₽ спишутся со счёта` }}</span>
-      <div class="m-env-chips">
-        <button
-          v-for="entry in budget.accounts"
-          :key="entry.id"
-          type="button"
-          class="m-env-chip"
-          :class="{ on: accountId === entry.id }"
-          :aria-pressed="accountId === entry.id"
-          :style="{ '--c': entry.color }"
-          @click="accountId = entry.id"
-        >
-          <MobileIcon :name="entry.icon" :size="18" /><span><b>{{ entry.name }}</b><small>{{ fmt(entry.amount) }} ₽</small></span>
-        </button>
-      </div>
-      <p v-if="accountShort" class="m-hint m-hint--flush m-hint--warn">На «{{ account.name }}» только {{ fmt(account.amount) }} ₽ — выберите другой счёт.</p>
-      <p v-else-if="item" class="m-hint m-hint--flush m-hint--warn">Ручное изменение остатка не попадает в историю. Для покупок и пополнений есть кнопка «+».</p>
-    </div>
+    <template v-if="balanceChanged">
+      <MobileDestinationPicker
+        v-model="accountId"
+        :label="change > 0 ? `+${fmt(change)} ₽ добавятся на счёт` : `−${fmt(change)} ₽ спишутся со счёта`"
+        list-label="Карты и счета"
+        placeholder="Выберите счёт"
+        :options="accountOptions"
+        :disabled="busy"
+      />
+      <p v-if="accountShort" class="m-hint m-hint--flush m-hint--warn">На «{{ account.label }}» только {{ fmt(account.amount) }} ₽ — выберите другой счёт.</p>
+      <p v-else-if="item" class="m-hint m-hint--flush m-hint--warn">Ручное изменение остатка не попадает в историю. Для покупок и пополнений нажмите на конверт в списке.</p>
+    </template>
     <label class="m-field">
       <span class="m-field-label">Название</span>
       <input v-model="form.name" class="m-input" maxlength="120" placeholder="Например, еда" @keydown.enter="save">
