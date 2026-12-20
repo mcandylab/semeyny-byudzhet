@@ -1,8 +1,10 @@
 <script setup>
-import { dayLabel, daysLabel, fmt, todayKey } from "~/utils/family";
+import { dayLabel, daysLabel, fmt, fmtPrecise, todayKey } from "~/utils/family";
+import { moneyAccountOption } from "~/utils/money-accounts";
+import MobileDestinationPicker from "./MobileDestinationPicker.vue";
 
 const props = defineProps({ data: { type: Object, default: null } });
-const emit = defineEmits(["close", "done"]);
+const emit = defineEmits(["close", "done", "open"]);
 
 const DEFAULTS = {
   purchase: ["Продукты", "Кафе", "Аптека", "Бензин", "Подарок"],
@@ -35,15 +37,24 @@ function initialEnvelope() {
   return budget.envelopes.find(item => item.name.trim().toLowerCase() === "еда")?.id || ids[0] || "";
 }
 const envelopeId = ref(initialEnvelope());
-const envelope = computed(() => budget.envelopeById[envelopeId.value]);
-// Where a transfer goes: picked by hand, never the envelope the money leaves.
-const toEnvelopeId = ref("");
-const toEnvelope = computed(() => (toEnvelopeId.value !== envelopeId.value ? budget.envelopeById[toEnvelopeId.value] : null));
-const targets = computed(() => budget.envelopes.filter(item => item.id !== envelopeId.value));
+const envelopeOptions = computed(() => budget.envelopes.map(item => ({ ...item, detail: `${fmtPrecise(item.amount)} ₽` })));
+const envelope = computed(() => envelopeOptions.value.find(item => item.id === envelopeId.value));
+const destinationId = ref("");
+const targets = computed(() => [
+  ...envelopeOptions.value.filter(item => item.id !== envelopeId.value).map(item => ({
+    ...item, id: `envelope:${item.id}`, envelope: item.id, detail: `Конверт · ${item.detail}`
+  })),
+  ...budget.moneyAccounts.map(item => ({
+    ...moneyAccountOption(item), id: `account:${item.id}`, account: item.id, detail: item.kind === "card" ? "Карта" : "Счёт"
+  }))
+]);
+const destination = computed(() => targets.value.find(item => item.id === destinationId.value));
 
 // Names used recently come first, then the usual ones.
 const suggestions = computed(() => {
-  const recent = budget.operations.filter(item => item.type === type.value).map(item => item.name);
+  const recent = budget.operations
+    .filter(item => item.type === type.value && !(item.type === "deposit" && item.moneyAccountName))
+    .map(item => item.name);
   return [...new Set([...recent, ...DEFAULTS[type.value]])].slice(0, 8);
 });
 
@@ -54,23 +65,12 @@ function reset() {
 reset();
 watch(type, reset);
 
-const chips = ref(null);
-// The chosen envelope may be far down the row: bring it into view.
-// Only the row scrolls: scrollIntoView would also move the page around the sheet.
-onMounted(() => {
-  const row = chips.value;
-  const chosen = row?.querySelector(".on");
-  if (!chosen) return;
-  const offset = chosen.getBoundingClientRect().left - row.getBoundingClientRect().left;
-  row.scrollLeft += offset - (row.clientWidth - chosen.offsetWidth) / 2;
-});
-
 const amount = computed(() => Number(digits.value) || 0);
 const shortage = computed(() => !deposit.value && envelope.value && amount.value > envelope.value.amount);
-const canSubmit = computed(() => amount.value > 0 && envelope.value && (!transfer.value || toEnvelope.value) && !shortage.value && !busy.value);
+const canSubmit = computed(() => amount.value > 0 && envelope.value && (!transfer.value || destination.value) && !shortage.value && !busy.value);
 const submitLabel = computed(() => {
   if (busy.value) return transfer.value ? "Перевожу…" : "Записываю…";
-  if (transfer.value) return toEnvelope.value ? "Перевести" : "Выберите, куда перевести";
+  if (transfer.value) return destination.value ? "Перевести" : "Выберите, куда перевести";
   return deposit.value ? "Пополнить конверт" : "Записать покупку";
 });
 
@@ -89,15 +89,16 @@ async function submit() {
   if (!canSubmit.value) return;
   busy.value = true;
   const from = envelope.value.name;
-  const to = toEnvelope.value?.name;
+  const target = transfer.value ? destination.value : null;
   const done = await budget.recordOperation({
-    type: type.value, envelope: envelopeId.value, toEnvelope: toEnvelopeId.value,
+    type: target?.account ? "purchase" : type.value, envelope: envelopeId.value,
+    toEnvelope: target?.envelope, toMoneyAccount: target?.account,
     name: name.value, amount: amount.value, days: days.value, date: date.value || todayKey()
   });
   busy.value = false;
   if (!done) return;
   const title = name.value.trim() || TYPES.find(item => item.key === type.value).label;
-  if (transfer.value) emit("done", `${title}: ${fmt(amount.value)} ₽ из «${from}» в «${to}»`);
+  if (target) emit("done", `${title}: ${fmt(amount.value)} ₽ из «${from}» → «${target.name}»`);
   else emit("done", deposit.value ? `${title}: +${fmt(amount.value)} ₽ в «${from}»` : `${title}: −${fmt(amount.value)} ₽ из «${from}»`);
 }
 </script>
@@ -119,42 +120,24 @@ async function submit() {
         <button v-for="item in suggestions" :key="item" type="button" class="m-chip m-chip--button" :class="{ 'm-chip--on': name === item }" @click="name = item">{{ item }}</button>
       </div>
 
-      <div class="m-field">
-        <span class="m-field-label">{{ deposit ? 'В конверт' : 'Из конверта' }}</span>
-        <div ref="chips" class="m-env-chips">
-          <button
-            v-for="item in budget.envelopes"
-            :key="item.id"
-            type="button"
-            class="m-env-chip"
-            :class="{ on: envelopeId === item.id }"
-            :aria-pressed="envelopeId === item.id"
-            :style="{ '--c': item.color }"
-            @click="envelopeId = item.id"
-          >
-            <MobileIcon :name="item.icon" :size="18" /><span><b>{{ item.name }}</b><small>{{ fmt(item.amount) }} ₽</small></span>
-          </button>
-        </div>
-      </div>
-
-      <div v-if="transfer" class="m-field">
-        <span class="m-field-label">В конверт</span>
-        <div v-if="targets.length" class="m-env-chips">
-          <button
-            v-for="item in targets"
-            :key="item.id"
-            type="button"
-            class="m-env-chip"
-            :class="{ on: toEnvelopeId === item.id }"
-            :aria-pressed="toEnvelopeId === item.id"
-            :style="{ '--c': item.color }"
-            @click="toEnvelopeId = item.id"
-          >
-            <MobileIcon :name="item.icon" :size="18" /><span><b>{{ item.name }}</b><small>{{ fmt(item.amount) }} ₽</small></span>
-          </button>
-        </div>
-        <p v-else class="m-hint m-hint--flush">Для перевода нужен второй конверт.</p>
-      </div>
+      <MobileDestinationPicker
+        v-model="envelopeId"
+        :label="deposit ? 'В конверт' : 'Из конверта'"
+        list-label="Доступные конверты"
+        placeholder="Выберите конверт"
+        :options="envelopeOptions"
+        :disabled="busy"
+      />
+      <MobileDestinationPicker
+        v-if="transfer && targets.length"
+        v-model="destinationId"
+        label="Куда перевести"
+        list-label="Конверты, карты и счета для перевода"
+        placeholder="Выберите конверт, карту или счёт"
+        :options="targets"
+        :disabled="busy"
+      />
+      <p v-else-if="transfer" class="m-hint m-hint--flush">Для перевода нужен другой конверт, карта или счёт.</p>
 
       <div class="m-inline">
         <label class="m-mini m-mini--date">
@@ -168,7 +151,9 @@ async function submit() {
         </div>
       </div>
     </template>
-    <p v-else class="m-callout"><MobileIcon name="info" :size="20" />Сначала создайте конверт на вкладке «Конверты».</p>
+    <button v-else class="m-add-row" type="button" @click="emit('open', 'envelope', { isNew: true })">
+      <MobileIcon name="plus" :size="20" />Создать конверт
+    </button>
 
     <div class="m-keypad">
       <button v-for="key in KEYS" :key="key" type="button" class="m-key" :aria-label="key === 'back' ? 'Стереть' : undefined" @click="press(key)">

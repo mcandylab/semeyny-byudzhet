@@ -1,45 +1,60 @@
 <script setup>
-import { fmt, longDate, monthInfo, parseAmount } from "~/utils/family";
+import { isGoalDate, normalizeGoalSchedule, sumGoalSchedule } from "~/utils/budget";
+import { fmtPrecise, longDate, parseAmount, shortDate } from "~/utils/family";
 
 const props = defineProps({ data: { type: Object, default: null } });
 const emit = defineEmits(["close", "done"]);
 
 const budget = useFamilyBudget();
-const month = computed(() => monthInfo(budget.month));
 const goal = props.data?.id ? props.data : null;
+const initialSaved = ref(goal?.saved || 0);
+const selectedEntry = ref("");
+const liveGoal = computed(() => budget.goals.find(item => item.id === goal?.id));
 const form = reactive({
   name: goal?.name || "",
-  target: goal?.target ? fmt(goal.target) : "",
-  saved: goal?.saved ? fmt(goal.saved) : "",
-  planned: goal?.planned || 0,
-  payday: goal?.payday || 0,
+  target: goal?.target ? fmtPrecise(goal.target) : "",
+  saved: initialSaved.value ? fmtPrecise(initialSaved.value) : "",
   dueDate: goal?.dueDate || ""
 });
-const plannedText = ref(form.planned ? fmt(form.planned) : "");
+const draft = ref(goal && !goal.schedule ? null : (goal?.schedule || []).map(item => ({
+  id: item.id, date: item.date, amount: fmtPrecise(item.amount)
+})));
 const confirming = ref("");
 const busy = ref(false);
 
 const target = computed(() => parseAmount(form.target));
 const saved = computed(() => parseAmount(form.saved));
-const covered = computed(() => saved.value + form.planned);
-const percent = computed(() => (target.value ? Math.min(100, Math.round(covered.value / target.value * 100)) : 0));
+const percent = computed(() => (target.value ? Math.min(100, Math.round(saved.value / target.value * 100)) : 0));
 const savedWidth = computed(() => (target.value ? Math.min(100, saved.value / target.value * 100) : 0));
-const plannedWidth = computed(() => (target.value ? Math.min(100 - savedWidth.value, form.planned / target.value * 100) : 0));
-const paydayOptions = [{ value: 0, label: "Не выбрано" }, { value: 20, label: "20-го" }, { value: 5, label: "5-го" }];
-const canSave = computed(() => form.name.trim() && !busy.value);
+const schedule = computed(() => draft.value?.map(item => ({ id: item.id, date: item.date, amount: parseAmount(item.amount) })));
+const planned = computed(() => sumGoalSchedule(schedule.value || []));
+const progress = computed(() => goal ? budget.getGoalScheduleProgress(schedule.value || [], goal) : []);
+const installments = computed(() => (draft.value || []).map((entry, index) => {
+  const paid = progress.value[index]?.paid || 0;
+  const done = progress.value[index]?.done;
+  const savedEntry = liveGoal.value?.schedule?.find(item => item.id === entry.id);
+  const canDeposit = savedEntry?.date === entry.date && savedEntry?.amount === schedule.value[index].amount && !done;
+  return { entry, paid, canDeposit, state: done ? "done" : paid ? "part" : "pending" };
+}));
+const canSave = computed(() => form.name.trim() && !busy.value
+  && (!schedule.value || schedule.value.every(item =>
+    isGoalDate(item.date) && item.amount > 0 && Number.isSafeInteger(Math.round(item.amount * 100))
+  )));
 
-function setPlanned(value) {
-  form.planned = Math.max(0, value);
-  plannedText.value = form.planned ? fmt(form.planned) : "";
+function addEntry() {
+  const amount = !draft.value && goal?.planned ? fmtPrecise(goal.planned) : "";
+  draft.value ||= [];
+  draft.value.push({ id: crypto.randomUUID(), date: "", amount });
 }
 
-function step(delta) {
-  setPlanned(form.planned + delta);
-}
-
-function typePlanned(event) {
-  plannedText.value = event.target.value;
-  form.planned = parseAmount(event.target.value);
+function depositDone() {
+  const nextSaved = liveGoal.value?.saved ?? initialSaved.value;
+  const draftAdjustment = saved.value - initialSaved.value;
+  initialSaved.value = nextSaved;
+  const updated = Math.max(0, nextSaved + draftAdjustment);
+  form.saved = updated ? fmtPrecise(updated) : "";
+  selectedEntry.value = "";
+  budget.notify("Взнос отложен");
 }
 
 function openPicker(event) {
@@ -51,7 +66,12 @@ function openPicker(event) {
 async function save() {
   if (!canSave.value) return;
   busy.value = true;
-  const done = await budget.saveGoal({ id: goal?.id, ...form, target: target.value, saved: saved.value });
+  const entries = normalizeGoalSchedule(schedule.value);
+  const changedSchedule = entries !== null && JSON.stringify(entries) !== JSON.stringify(goal?.schedule);
+  const done = await budget.saveGoal({
+    id: goal?.id, ...form, target: target.value, saved: goal && saved.value === initialSaved.value ? undefined : saved.value,
+    schedule: changedSchedule ? entries : undefined
+  });
   busy.value = false;
   if (done) emit("done", goal ? "Цель сохранена" : "Цель добавлена");
 }
@@ -69,18 +89,17 @@ async function act(kind) {
 </script>
 
 <template>
-  <MobileSheet :title="goal ? goal.name : 'Новая цель'" :eyebrow="goal?.closed ? 'Закрытая цель' : goal ? (goal.dueDate ? `к ${longDate(goal.dueDate)}` : 'Без срока') : 'Планы и накопления'" tall @close="$emit('close')">
+  <MobileGoalDepositSheet v-if="selectedEntry" :goal-id="goal.id" :entry-id="selectedEntry" @close="selectedEntry = ''" @done="depositDone" />
+  <MobileSheet v-else :title="goal ? goal.name : 'Новая цель'" :eyebrow="goal?.closed ? 'Закрытая цель' : goal ? (goal.dueDate ? `к ${longDate(goal.dueDate)}` : 'Без срока') : 'Планы и накопления'" tall @close="$emit('close')">
     <div v-if="target" class="m-goal-sheet-head">
       <div class="m-goal-sheet-amount">
-        <b><MobileMoney :value="covered" /></b><span>из {{ fmt(target) }} ₽</span><em>{{ percent }}%</em>
+        <b><MobileMoney :value="saved" precise /></b><span>из {{ fmtPrecise(target) }} ₽</span><em>{{ percent }}%</em>
       </div>
       <span class="m-goal-bar m-goal-bar--lg">
         <i class="m-goal-saved" :style="{ width: savedWidth + '%' }" />
-        <i class="m-goal-planned" :style="{ width: plannedWidth + '%' }" />
       </span>
       <div class="m-goal-legend">
-        <span><i class="m-legend-dot" style="background: var(--m-purple-light)" />Отложено {{ fmt(saved) }} ₽</span>
-        <span><i class="m-legend-dot" style="background: var(--m-cyan)" />В {{ month.prepositional }} {{ fmt(form.planned) }} ₽</span>
+        <span><i class="m-legend-dot" style="background: var(--m-purple-light)" />Отложено {{ fmtPrecise(saved) }} ₽</span>
       </div>
     </div>
 
@@ -99,26 +118,6 @@ async function act(kind) {
       </label>
     </div>
 
-    <div v-if="!goal?.closed" class="m-field">
-      <span class="m-field-label">Отложить в {{ month.prepositional }}</span>
-      <div class="m-big-stepper">
-        <button type="button" aria-label="Уменьшить на 1 000 ₽" :disabled="!form.planned" @click="step(-1000)"><MobileIcon name="minus" /></button>
-        <span class="m-big-stepper-input"><span class="m-autosize" :data-value="plannedText || '0'"><input :value="plannedText" size="1" inputmode="decimal" placeholder="0" :aria-label="`Отложить в ${month.prepositional}, ₽`" @input="typePlanned" @blur="setPlanned(form.planned)"></span><span>₽</span></span>
-        <button type="button" aria-label="Увеличить на 1 000 ₽" @click="step(1000)"><MobileIcon name="plus" /></button>
-      </div>
-      <div class="m-quick">
-        <button v-for="value in [1000, 5000, 10000]" :key="value" type="button" class="m-chip m-chip--button" @click="step(value)">+{{ fmt(value) }} ₽</button>
-        <button v-if="form.planned" type="button" class="m-chip m-chip--button" @click="setPlanned(0)">Обнулить</button>
-      </div>
-    </div>
-
-    <div v-if="!goal?.closed" class="m-field">
-      <span class="m-field-label">С какой выплаты откладывать</span>
-      <div class="m-segment">
-        <button v-for="option in paydayOptions" :key="option.value" type="button" :class="{ on: form.payday === option.value }" :aria-pressed="form.payday === option.value" @click="form.payday = option.value">{{ option.label }}</button>
-      </div>
-    </div>
-
     <div class="m-field">
       <span class="m-field-label">Срок</span>
       <div class="m-inline">
@@ -130,12 +129,53 @@ async function act(kind) {
       </div>
     </div>
 
+    <section v-if="!goal?.closed || draft?.length" class="m-field" aria-labelledby="goal-schedule-heading">
+      <div class="m-goal-schedule-head">
+        <h3 id="goal-schedule-heading" class="m-field-label">План взносов</h3>
+        <span v-if="draft?.length" class="m-muted">Всего <MobileMoney :value="planned" precise /></span>
+      </div>
+      <p v-if="!draft && goal?.planned" class="m-muted">Прежний план — <MobileMoney :value="goal.planned" precise /> в месяц. Добавь дату, чтобы перейти на план по датам.</p>
+      <ul v-if="draft?.length" class="m-list m-goal-schedule">
+        <li v-for="({ entry, paid, canDeposit, state }, index) in installments" :key="entry.id" class="m-goal-schedule-row">
+          <button
+            class="m-goal-schedule-mark"
+            type="button"
+            :disabled="!canDeposit || busy"
+            :aria-label="state === 'done' ? `Взнос ${index + 1} отложен` : `Отложить взнос ${index + 1}`"
+            @click="selectedEntry = entry.id"
+          >
+            <span class="m-goal-schedule-circle" :data-state="state">
+              <MobileIcon v-if="state !== 'pending'" :name="state === 'done' ? 'check' : 'minus'" :size="14" />
+            </span>
+          </button>
+          <label class="m-field">
+            <span class="m-field-label">Дата</span>
+            <span class="m-input m-input--button m-input--date">
+              <MobileIcon name="calendar" :size="16" /><span>{{ entry.date ? shortDate(entry.date) : 'Выбрать дату' }}</span>
+              <input v-model="entry.date" class="m-date-input" type="date" :aria-label="`Дата взноса ${index + 1}`" :disabled="busy || goal?.closed" @click="openPicker">
+            </span>
+          </label>
+          <label class="m-field">
+            <span class="m-field-label">Сумма, ₽</span>
+            <input v-model="entry.amount" class="m-input" inputmode="decimal" placeholder="0" :aria-label="`Сумма взноса ${index + 1}, ₽`" :disabled="busy || goal?.closed">
+          </label>
+          <button v-if="!goal?.closed" class="m-icon-btn" type="button" :aria-label="`Удалить взнос ${index + 1}`" :disabled="busy" @click="draft.splice(index, 1)">
+            <MobileIcon name="trash" :size="18" />
+          </button>
+          <span v-if="state === 'part'" class="m-muted m-goal-schedule-paid">Отложено <MobileMoney :value="paid" precise /></span>
+        </li>
+      </ul>
+      <button v-if="!goal?.closed" class="m-add-row" type="button" :disabled="busy" @click="addEntry">
+        <MobileIcon name="plus" :size="20" />Добавить взнос
+      </button>
+    </section>
+
     <div v-if="goal" class="m-sheet-links">
       <button v-if="goal.closed" class="m-text-btn" type="button" :disabled="busy" @click="act('reopen')">
         <MobileIcon name="refresh" :size="20" />Снова открыть цель
       </button>
       <button v-else class="m-text-btn" type="button" :disabled="busy" @click="act('close')">
-        <MobileIcon name="archive" :size="20" />{{ confirming === 'close' ? 'Нажмите ещё раз: со следующей выплаты цель перестанет учитываться' : 'Закрыть цель' }}
+        <MobileIcon name="archive" :size="20" />{{ confirming === 'close' ? 'Нажмите ещё раз, чтобы закрыть цель' : 'Закрыть цель' }}
       </button>
       <button class="m-text-btn m-text-btn--danger" type="button" :disabled="busy" @click="act('delete')">
         <MobileIcon name="trash" :size="20" />{{ confirming === 'delete' ? 'Нажмите ещё раз, чтобы удалить' : 'Удалить цель' }}

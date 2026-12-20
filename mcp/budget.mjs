@@ -210,6 +210,7 @@ export function createBudget({ url, username, password, timeZone }) {
           left: Math.max(0, (goal.target || 0) - (goal.saved || 0)),
           plannedPerMonth: goal.planned || 0,
           payday: Number(goal.payday) || null,
+          ...(Array.isArray(goal.schedule) ? { schedule: goal.schedule } : {}),
           dueDate: day(goal.due_date) || null,
           ...(goal.closed ? { closed: true, closedAt: day(goal.closed_at || goal.updated) } : {})
         }))

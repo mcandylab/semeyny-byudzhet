@@ -1,130 +1,226 @@
 <script setup>
-import { fmt, monthInfo, paydayDates, plural } from "~/utils/family";
+import { fmtPrecise, groupOperationsByDay, monthInfo } from "~/utils/family";
+import { moneyAccountLabel } from "~/utils/money-accounts";
 
-defineEmits(["go", "open"]);
+const props = defineProps({ account: { type: Object, default: null } });
+const emit = defineEmits(["go", "open", "select-account"]);
+const strip = ref(null);
+const accountPanelId = useId();
+const showAllAccountOperations = ref(false);
+
+watch(() => props.account?.id, () => {
+  showAllAccountOperations.value = false;
+  const row = strip.value;
+  const selected = row?.querySelector('[aria-expanded="true"]');
+  if (!selected) return;
+  const viewport = row.getBoundingClientRect();
+  const item = selected.getBoundingClientRect();
+  if (item.left < viewport.left) row.scrollLeft -= viewport.left - item.left;
+  if (item.right > viewport.right) row.scrollLeft += item.right - viewport.right;
+}, { flush: "post" });
 
 const budget = useFamilyBudget();
 const calc = computed(() => budget.calc);
 const month = computed(() => monthInfo(budget.month));
-// What is left of the payday the family lives on now, until the next one comes.
 const current = computed(() => budget.current);
-const nextPayday = computed(() => paydayDates({ date: current.value.next, nominalDate: current.value.next }).date);
-
-const R = 46;
-const C = 2 * Math.PI * R;
-const parts = computed(() => [
-  { key: "expenses", label: "расходы", value: calc.value.expenses, color: "var(--m-purple)", width: 24 },
-  { key: "goals", label: "цели", value: calc.value.goalAllocated + calc.value.goalClosed, color: "var(--m-cyan)", width: 16 },
-  { key: "tithe", label: "десятина", value: calc.value.tithe, color: "var(--m-contrast)", width: 16 },
-  { key: "free", label: "свободно", value: Math.max(0, calc.value.unassigned), color: "var(--m-track)", width: 16 }
-]);
-const whole = computed(() => Math.max(calc.value.salary, parts.value.reduce((total, part) => total + part.value, 0)));
-const percent = value => (whole.value ? Math.round(value / whole.value * 100) : 0);
-const segments = computed(() => {
-  let offset = 0;
-  return parts.value.filter(part => part.value > 0).map(part => {
-    const length = part.value / whole.value * C;
-    const segment = { ...part, dash: `${Math.max(length - 3, 0)} ${C}`, offset: -offset };
-    offset += length;
-    return segment;
+const actual = computed(() => budget.getPaydayBalance(current.value.month, current.value.payday));
+const incomeToAllocate = computed(() => budget.otherIncome.filter(item => item.remaining > 0));
+const summary = computed(() => {
+  const payouts = [...budget.calendarPaydays].reverse().map(pay => {
+    const receipt = budget.getPaydayActual(pay.month, pay.payday);
+    return {
+      key: pay.payday, title: `Выплата ${pay.payday}‑го`, icon: "calendar",
+      tone: pay.payday === 20 ? "purple" : "cyan",
+      amount: receipt?.received ?? pay.salary,
+      caption: receipt ? "Получено" : "Ожидается"
+    };
   });
+  return [...payouts, {
+    key: "goals", title: "На цели", icon: "target", tone: "green",
+    amount: calc.value.goalAllocated, caption: "По плану"
+  }];
 });
-const donutLabel = computed(() => parts.value.map(part => `${part.label} ${percent(part.value)} %`).join(", "));
+const actions = [
+  { type: "deposit", label: "Доход", icon: "plus" },
+  { type: "purchase", label: "Расход", icon: "minus" },
+  { type: "transfer", label: "Перевод", icon: "transfer" }
+];
 
 const statusChip = computed(() => ({
-  saved: { text: "Сохранено", tone: "" },
   saving: { text: "Сохраняю…", tone: "m-dot--busy" },
   offline: { text: "Нет связи", tone: "m-dot--off" }
 }[budget.status]));
 
-const cards = computed(() => [
-  { key: "p20", tone: "purple", title: "Выплата 20-го", amount: calc.value.p20.salary, chip: paydayDates(calc.value.p20).date, screen: "payday", options: { payday: 20 } },
-  { key: "p5", tone: "cyan", title: "Выплата 5-го", amount: calc.value.p5.salary, chip: paydayDates(calc.value.p5).date, screen: "payday", options: { payday: 5 } },
-  { key: "goals", tone: "white", title: "На цели", amount: calc.value.goalAllocated, chip: plural(calc.value.goalCount, ["цель", "цели", "целей"]), screen: "goals", options: {} }
-]);
+const accountNames = computed(() => Object.fromEntries(budget.moneyAccounts.map(item => [item.id, moneyAccountLabel(item)])));
+const accountReserves = computed(() => {
+  if (!props.account?.reserved) return [];
+  return [...budget.envelopes, ...budget.archivedEnvelopes].flatMap(envelope => {
+    const source = envelope.sources.find(item => item.id === props.account.id);
+    return source ? [{ ...envelope, amount: source.amount }] : [];
+  });
+});
+const accountHistory = computed(() => {
+  const id = props.account?.id;
+  if (!id) return [];
+  return budget.accountOperations.filter(item => item.account === id || item.to_account === id).map(item => ({
+    ...item,
+    type: item.fromEnvelope ? "transfer" : item.type,
+    envelope: item.fromEnvelope ? item.relatedEnvelope : accountNames.value[item.account],
+    toEnvelope: item.fromEnvelope ? accountNames.value[item.account] : item.relatedEnvelope || accountNames.value[item.to_account],
+    icon: "card",
+    color: "var(--m-purple-light)",
+    amountSign: item.type === "deposit" || item.to_account === id ? "+" : "−"
+  }));
+});
+
+function openOperation(type) {
+  if (props.account) emit("open", "money-operation", { account: props.account, type });
+}
+
 const top = computed(() => budget.categoryTotals[0]);
 const topShare = computed(() => (calc.value.expenses ? Math.round(top.value.amount / calc.value.expenses * 100) : 0));
-const note = computed(() => (budget.household?.credit_note || "").trim());
-const recent = computed(() => budget.operations.slice(0, 3));
+const recent = computed(() => groupOperationsByDay(showAllAccountOperations.value ? accountHistory.value : accountHistory.value.slice(0, 3)));
 </script>
 
 <template>
   <div class="m-page">
     <div class="m-home-head">
-      <header class="m-top">
+      <header class="m-top m-home-top">
         <button class="m-avatar" type="button" aria-label="Настройки" @click="$emit('go', 'settings')">
           <MobileIcon name="family" :size="24" />
         </button>
         <button class="m-top-title" type="button" @click="$emit('open', 'month')">
           <span class="m-top-hello">{{ budget.household?.name || 'Семейный бюджет' }}</span>
-          <span class="m-top-main">{{ month.title }} <b>{{ month.year }}</b><MobileIcon name="chevron-down" :size="18" /></span>
+          <span class="m-top-main"><span class="m-home-month">{{ month.title }} <b>{{ month.year }}</b></span><MobileIcon name="chevron-down" :size="18" /></span>
         </button>
-        <span class="m-chip"><i class="m-dot" :class="statusChip.tone" />{{ statusChip.text }}</span>
+        <span v-if="statusChip" class="m-chip m-home-status" :title="statusChip.text">
+          <i class="m-dot" :class="statusChip.tone" />
+          <span class="m-home-status-text">{{ statusChip.text }}</span>
+        </span>
+        <MobileThemeToggle />
       </header>
 
-      <section class="m-hero">
-        <div class="m-hero-text">
-          <p class="m-label"><b>Свободный</b> остаток</p>
-          <p class="m-display" :class="{ 'm-minus': current.afterGoals < 0 }"><MobileMoney :value="current.afterGoals" :sign="current.afterGoals < 0 ? '−' : ''" /></p>
-          <span class="m-chip" :class="{ 'm-chip--warn': current.afterGoals < 0 }">{{ current.afterGoals < 0 ? 'Не хватает до' : 'До выплаты' }} {{ nextPayday }}</span>
-        </div>
-        <div class="m-donut">
-          <svg viewBox="0 0 124 124" role="img" :aria-label="donutLabel">
-            <circle v-if="!segments.length" cx="62" cy="62" :r="R" fill="none" style="stroke: var(--m-track)" stroke-width="16" />
-            <circle
-              v-for="segment in segments"
-              :key="segment.key"
-              cx="62"
-              cy="62"
-              :r="R"
-              fill="none"
-              :style="{ stroke: segment.color }"
-              :stroke-width="segment.width"
-              :stroke-dasharray="segment.dash"
-              :stroke-dashoffset="segment.offset"
-              transform="rotate(-90 62 62)"
-            />
-          </svg>
-          <span class="m-donut-tag">Расходы {{ percent(calc.expenses) }}%</span>
-        </div>
-      </section>
-      <p class="m-hero-foot">Зарплата {{ fmt(calc.salary) }} ₽ · {{ plural(calc.workdays.total, ['рабочий день', 'рабочих дня', 'рабочих дней']) }}</p>
-
-      <div class="m-carousel">
-        <button class="m-carousel-add" type="button" aria-label="Добавить расход" @click="$emit('open', 'expense', { isNew: true })">
-          <MobileIcon name="plus" :size="26" />
-        </button>
-        <button
-          v-for="card in cards"
-          :key="card.key"
-          type="button"
-          class="m-pay-card m-pattern"
-          :class="'m-pay-card--' + card.tone"
-          @click="$emit('go', card.screen, card.options)"
-        >
-          <span class="m-pay-card-title">{{ card.title }}</span>
-          <span class="m-pay-card-amount"><MobileMoney :value="card.amount" /></span>
-          <span class="m-pay-card-chip">{{ card.chip }}</span>
+      <div class="m-home-income-bar">
+        <button class="m-account-add" type="button" @click="$emit('open', 'income')">
+          <MobileIcon name="plus" :size="17" />Добавить доход
         </button>
       </div>
-      <div class="m-pager" aria-hidden="true"><i class="on" /><i /></div>
+      <ul class="m-overview-summary" aria-label="Выплаты и цели">
+        <li v-for="item in summary" :key="item.key" class="m-overview-summary-item" :class="'m-overview-summary-item--' + item.tone">
+          <span class="m-overview-summary-icon"><MobileIcon :name="item.icon" :size="15" /></span>
+          <span class="m-overview-summary-title">{{ item.title }}</span>
+          <strong><MobileMoney :value="item.amount" precise /></strong>
+          <span class="m-overview-summary-caption">{{ item.caption }}</span>
+        </li>
+      </ul>
+
+      <section class="m-overview-balance" aria-label="Свободный остаток">
+        <div>
+          <h1>Свободный остаток</h1>
+          <p v-if="actual?.remaining < 0" class="m-overview-short">Не хватает <MobileMoney :value="-actual.remaining" precise /></p>
+          <p v-else-if="!actual" class="m-overview-balance-hint">Выплата ещё не указана</p>
+        </div>
+        <p class="m-overview-amount" aria-live="polite">
+          <MobileMoney v-if="actual" :value="Math.max(0, actual.remaining)" precise />
+          <span v-else>—</span>
+        </p>
+      </section>
+      <button
+        v-for="item in incomeToAllocate"
+        :key="item.id"
+        class="m-overview-balance m-overview-income-balance"
+        type="button"
+        :aria-label="`Распределить доход «${item.source}», осталось ${fmtPrecise(item.remaining)} ₽`"
+        @click="$emit('open', 'income-allocation', { incomeId: item.id })"
+      >
+        <span class="m-overview-income-source">{{ item.source }}</span>
+        <span class="m-overview-amount"><MobileMoney :value="item.remaining" precise /></span>
+        <MobileIcon name="chevron-right" :size="16" />
+      </button>
     </div>
 
-    <div class="m-section-head">
-      <h2 class="m-h2"><b>Конверты</b></h2>
-      <button class="m-link" type="button" @click="$emit('go', 'envelopes')"><MobileMoney :value="calc.balances" /><MobileIcon name="chevron-right" :size="18" /></button>
-    </div>
-    <div class="m-tiles">
-      <button v-for="item in budget.quickEnvelopes" :key="item.id" type="button" class="m-tile" @click="$emit('open', 'operation', { envelope: item.id })">
-        <span class="m-tile-icon" :style="{ color: item.color }"><MobileIcon :name="item.icon" /></span>
-        <MobileIcon class="m-tile-more" name="dots" />
-        <span class="m-tile-name">{{ item.name }}</span>
-        <span class="m-tile-amount"><MobileMoney :value="item.amount" /></span>
-      </button>
-      <button v-if="budget.quickEnvelopes.length < 2" type="button" class="m-tile m-tile--add" @click="$emit('open', 'envelope', { isNew: true })">
-        <MobileIcon name="plus" /><span>Новый конверт</span>
-      </button>
-    </div>
+    <section class="m-overview-accounts" aria-label="Карты и счета">
+      <header class="m-account-bar">
+        <h2 class="m-h2"><b>Карты и счета</b></h2>
+        <button class="m-account-add" type="button" aria-label="Добавить карту или счёт" @click="$emit('open', 'money-account')">
+          <MobileIcon name="plus" :size="17" />Добавить
+        </button>
+      </header>
+      <div v-if="budget.moneyAccounts.length" ref="strip" class="m-account-strip" role="group" aria-label="Выбор карты или счёта">
+        <button
+          v-for="item in budget.moneyAccounts"
+          :key="item.id"
+          class="m-account-tab"
+          type="button"
+          :aria-expanded="item.id === account?.id"
+          :aria-controls="item.id === account?.id ? accountPanelId : undefined"
+          @click="$emit('select-account', item.id === account?.id ? '' : item.id)"
+        >
+          <span class="m-account-tab-icon" :class="{ 'm-account-tab-icon--card': item.kind === 'card' }">
+            <MobileIcon :name="item.kind === 'card' ? 'card' : 'wallet'" :size="15" />
+          </span>
+          <span class="m-account-tab-name" :title="item.name">{{ item.name }}</span>
+          <span v-if="item.subtitle" class="m-account-tab-subtitle" :title="item.subtitle">{{ item.subtitle }}</span>
+          <strong><MobileMoney :value="item.balance" :sign="item.balance < 0 ? '−' : ''" precise /></strong>
+          <span v-if="item.reserved" class="m-account-tab-available">
+            Свободно <MobileMoney :value="item.available" :sign="item.available < 0 ? '−' : ''" precise />
+          </span>
+        </button>
+      </div>
+
+      <div v-if="account" :id="accountPanelId" class="m-overview-account-details" role="region" :aria-label="'Операции по счёту «' + moneyAccountLabel(account) + '»'">
+        <div class="m-overview-actions" role="group" aria-label="Новая операция">
+          <button
+            v-for="action in actions"
+            :key="action.type"
+            class="m-overview-action"
+            type="button"
+            @click="openOperation(action.type)"
+          >
+            <span><MobileIcon :name="action.icon" :size="19" /></span>{{ action.label }}
+          </button>
+        </div>
+
+        <section class="m-card m-overview-history" aria-label="Последние операции">
+          <header class="m-card-row">
+            <h3 class="m-h2"><b>История операций</b></h3>
+            <div class="m-overview-history-tools">
+              <button
+                v-if="accountHistory.length > 3"
+                class="m-link"
+                type="button"
+                :aria-expanded="showAllAccountOperations"
+                @click="showAllAccountOperations = !showAllAccountOperations"
+              >
+                {{ showAllAccountOperations ? 'Свернуть' : 'Все операции' }}
+                <MobileIcon :name="showAllAccountOperations ? 'chevron-up' : 'chevron-down'" :size="16" />
+              </button>
+              <button type="button" class="m-overview-account-edit" aria-label="Настроить карту или счёт" @click="$emit('open', 'money-account', account)">
+                <MobileIcon name="edit" :size="17" />
+              </button>
+            </div>
+          </header>
+          <template v-if="recent.length">
+            <div v-for="group in recent" :key="group.day" class="m-overview-history-day">
+              <h4 class="m-day-label">{{ group.label }}</h4>
+              <ul class="m-list">
+                <li v-for="item in group.items" :key="item.id"><MobileOperation :item="item" /></li>
+              </ul>
+            </div>
+          </template>
+          <p v-else class="m-muted">По этому счёту пока нет операций.</p>
+        </section>
+        <section v-if="accountReserves.length" class="m-card m-account-reserves" aria-label="Распределено по конвертам">
+          <h3 class="m-h2"><b>В конвертах</b></h3>
+          <ul class="m-list">
+            <li v-for="item in accountReserves" :key="item.id" class="m-card-row">
+              <span>{{ item.name }}</span>
+              <b><MobileMoney :value="item.amount" precise /></b>
+            </li>
+          </ul>
+        </section>
+      </div>
+    </section>
 
     <button class="m-card m-insight" type="button" @click="$emit('go', 'analytics')">
       <span class="m-card-row">
@@ -141,22 +237,5 @@ const recent = computed(() => budget.operations.slice(0, 3));
       </span>
     </button>
 
-    <button class="m-note" type="button" @click="$emit('open', 'note')">
-      <span class="m-note-icon"><MobileIcon name="note" /></span>
-      <span class="m-note-body">
-        <span class="m-note-title">Памятка по кредиткам</span>
-        <span class="m-note-text">{{ note || 'Пока пусто — нажмите, чтобы написать' }}</span>
-      </span>
-      <MobileIcon name="chevron-right" :size="18" />
-    </button>
-
-    <div class="m-section-head">
-      <h2 class="m-h2">Последние <b>операции</b></h2>
-      <button class="m-link" type="button" @click="$emit('go', 'envelopes')">Все<MobileIcon name="chevron-right" :size="18" /></button>
-    </div>
-    <ul v-if="recent.length" class="m-list">
-      <li v-for="item in recent" :key="item.id"><MobileOperation :item="item" with-date /></li>
-    </ul>
-    <p v-else class="m-empty">Операций пока нет. Кнопка «+» внизу записывает покупку или пополнение.</p>
   </div>
 </template>

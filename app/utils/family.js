@@ -1,7 +1,7 @@
 // Formatting and dates of the mobile family budget.
 // Budget math stays in budget.js (calculate), so the totals match the old app.
 
-import { dateKey, pad, parseMonth } from "./budget";
+import { dateKey, pad, parseMonth } from "./budget.js";
 
 // Colours are CSS variables, so they follow the light or dark theme (assets/mobile.css).
 export const CATEGORY_META = {
@@ -20,9 +20,14 @@ export const CATEGORY_META = {
 export const categoryMeta = code => CATEGORY_META[code] || CATEGORY_META.other;
 
 const numberFormatter = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
+const preciseFormatter = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2, trailingZeroDisplay: "stripIfInteger" });
 
 export function fmt(value) {
   return numberFormatter.format(Math.round(Math.abs(Number(value) || 0)));
+}
+
+export function fmtPrecise(value) {
+  return preciseFormatter.format(Math.abs(Number(value) || 0));
 }
 
 export function plural(count, [one, few, many]) {
@@ -44,7 +49,6 @@ export function parseAmount(text) {
 const MONTHS = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
 const MONTHS_PREPOSITIONAL = ["январе", "феврале", "марте", "апреле", "мае", "июне", "июле", "августе", "сентябре", "октябре", "ноябре", "декабре"];
 const MONTHS_GENITIVE = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
-const MONTHS_SHORT = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "нояб", "дек"];
 const WEEKDAYS = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
 
 export const MONTH_TITLES = MONTHS;
@@ -68,6 +72,16 @@ export const todayKey = () => dateKey(new Date());
 // PocketBase keeps calendar dates as midnight UTC: "2026-11-27 00:00:00.000Z".
 export const dayFromPb = value => String(value || "").slice(0, 10);
 export const dayToPb = day => (day ? `${day} 00:00:00.000Z` : "");
+
+export function groupOperationsByDay(operations) {
+  const groups = [];
+  for (const item of operations) {
+    const last = groups[groups.length - 1];
+    if (last?.day === item.date) last.items.push(item);
+    else groups.push({ day: item.date, label: dayLabel(item.date), items: [item] });
+  }
+  return groups;
+}
 
 function dayDate(day) {
   const [year, month, date] = day.split("-").map(Number);
@@ -93,17 +107,13 @@ export function dayLabel(day) {
   return shortDate(day);
 }
 
-// A payday from calculate(): when the money comes and why it moved.
+// The scheduled day labels the tab; the adjusted date appears on the payment card.
 export function paydayDates(payment) {
   const { date, nominalDate } = payment;
-  const moved = dateKey(date) !== dateKey(nominalDate);
   return {
     date: `${date.getDate()} ${MONTHS_GENITIVE[date.getMonth()]}`,
     weekday: WEEKDAYS[date.getDay()],
-    short: `${date.getDate()} ${MONTHS_SHORT[date.getMonth()]}`,
-    moved: moved
-      ? `${nominalDate.getDate()} ${MONTHS_GENITIVE[nominalDate.getMonth()]} — ${WEEKDAYS[nominalDate.getDay()]}, поэтому деньги придут раньше`
-      : ""
+    nominal: `${nominalDate.getDate()} ${MONTHS_GENITIVE[nominalDate.getMonth()]}`
   };
 }
 

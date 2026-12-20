@@ -1,7 +1,7 @@
 <script setup>
-import { fmt, monthInfo, plural } from "~/utils/family";
+import { fmt, fmtPrecise, monthInfo, plural } from "~/utils/family";
 
-defineEmits(["go", "open"]);
+const emit = defineEmits(["go", "open"]);
 
 const PAGE = 40;
 const budget = useFamilyBudget();
@@ -10,7 +10,19 @@ const swiped = ref("");
 const busy = ref("");
 const limit = ref(PAGE);
 const showArchive = ref(false);
-const share = item => (budget.calc.balances ? Math.max(1, Math.round(item.amount / budget.calc.balances * 100)) : 0);
+const { listEvents, rowProps, triggerProps, blocksClick } = useListReorder(budget.moveEnvelope);
+const envelopes = computed(() => [...budget.envelopes].sort((a, b) => Number(a.amount === 0) - Number(b.amount === 0)));
+const share = item => (item.amount && budget.calc.balances ? Math.max(1, Math.round(item.amount / budget.calc.balances * 100)) : 0);
+const actions = [
+  { type: "purchase", label: "Покупка", icon: "minus" },
+  { type: "deposit", label: "Пополнение", icon: "plus" },
+  { type: "transfer", label: "Перевод", icon: "transfer" }
+];
+const canTransfer = computed(() => envelopes.value.length > 1 || (envelopes.value.length > 0 && budget.moneyAccounts.length > 0));
+
+function openEnvelope(event, id) {
+  if (!blocksClick(event)) emit("open", "operation", { envelope: id });
+}
 
 // The newest operations first, a page at a time, still grouped by day.
 const groups = computed(() => {
@@ -59,11 +71,8 @@ async function undo(item) {
 <template>
   <div class="m-page">
     <section class="m-panel">
-      <header class="m-top m-top--simple">
-        <p class="m-label">Сейчас <b>отложено</b></p>
-        <button class="m-icon-btn" type="button" aria-label="Новый конверт" @click="$emit('open', 'envelope', { isNew: true })"><MobileIcon name="plus" /></button>
-      </header>
-      <p class="m-display m-display--xl"><MobileMoney :value="budget.calc.balances" /></p>
+      <p class="m-label">Сейчас <b>отложено</b></p>
+      <p class="m-display"><MobileMoney :value="budget.calc.balances" /></p>
       <div class="m-chips-row">
         <span v-if="budget.monthFlow" class="m-chip m-chip--sm" :class="budget.monthFlow > 0 ? 'm-chip--green' : 'm-chip--warn'">
           <MobileIcon name="trend" :size="14" />{{ budget.monthFlow > 0 ? '+' : '−' }}{{ fmt(budget.monthFlow) }} ₽ в {{ month.prepositional }}
@@ -77,27 +86,58 @@ async function undo(item) {
       <i v-for="item in budget.envelopes" :key="item.id" :style="{ flexGrow: item.amount, background: item.color }" />
     </div>
 
-    <div class="m-actions">
-      <button class="m-btn m-btn--primary" type="button" @click="$emit('open', 'operation', { type: 'purchase' })"><MobileIcon name="minus" />Покупка</button>
-      <button class="m-btn m-btn--surface" type="button" @click="$emit('open', 'operation', { type: 'deposit' })"><MobileIcon name="plus" />Пополнение</button>
-    </div>
-    <div v-if="budget.envelopes.length > 1" class="m-actions">
-      <button class="m-btn m-btn--ghost" type="button" @click="$emit('open', 'operation', { type: 'transfer' })"><MobileIcon name="transfer" />Перевод между конвертами</button>
+    <div class="m-overview-actions" role="group" aria-label="Новая операция">
+      <button
+        v-for="action in actions"
+        :key="action.type"
+        class="m-overview-action"
+        type="button"
+        :disabled="action.type === 'transfer' && !canTransfer"
+        @click="$emit('open', 'operation', { type: action.type })"
+      >
+        <span><MobileIcon :name="action.icon" :size="19" /></span>{{ action.label }}
+      </button>
     </div>
 
-    <div class="m-section-head"><h2 class="m-h2">Мои <b>конверты</b></h2></div>
-    <div class="m-env-grid">
-      <div v-for="item in budget.envelopes" :key="item.id" class="m-env">
-        <button type="button" class="m-env-main" :aria-label="`Операция с конвертом «${item.name}»`" @click="$emit('open', 'operation', { envelope: item.id })" />
-        <span class="m-env-head">
-          <span class="m-env-icon" :style="{ '--c': item.color }"><MobileIcon :name="item.icon" /></span>
-          <button class="m-env-more" type="button" :aria-label="`Настроить конверт «${item.name}»`" @click="$emit('open', 'envelope', item)"><MobileIcon name="dots" /></button>
-        </span>
-        <span class="m-env-name">{{ item.name }}<small v-if="share(item)"> · {{ share(item) }}%</small></span>
-        <span class="m-env-amount"><MobileMoney :value="item.amount" /></span>
-      </div>
-      <button type="button" class="m-env m-env--add" @click="$emit('open', 'envelope', { isNew: true })"><MobileIcon name="plus" /><span>Новый конверт</span></button>
+    <div class="m-section-head m-envelope-list-head">
+      <h2 class="m-h2">Мои <b>конверты</b></h2>
+      <button class="m-text-btn" type="button" @click="$emit('open', 'envelope', { isNew: true })"><MobileIcon name="plus" :size="18" />Новый конверт</button>
     </div>
+    <ul
+      v-if="envelopes.length"
+      class="m-list m-list--card m-envelope-list"
+      aria-label="Мои конверты"
+      v-on="listEvents"
+    >
+      <li
+        v-for="item in envelopes"
+        :key="item.id"
+        class="m-envelope-row"
+        v-bind="rowProps(item.id, String(item.amount === 0))"
+      >
+        <button
+          type="button"
+          class="m-envelope-row-main"
+          :aria-label="`Операция с конвертом «${item.name}», остаток ${fmtPrecise(item.amount)} ₽`"
+          v-bind="triggerProps"
+          @click="openEnvelope($event, item.id)"
+        >
+          <span class="m-row-icon m-row-icon--sm m-envelope-row-icon" :style="{ '--c': item.color }"><MobileIcon :name="item.icon" :size="20" /></span>
+          <span class="m-row-main">
+            <span class="m-row-title">{{ item.name }}</span>
+            <span v-for="source in item.sources" :key="source.id" class="m-row-meta m-envelope-source">
+              {{ source.name }} <MobileMoney :value="source.amount" precise />
+            </span>
+            <span v-if="!item.sources.length && share(item)" class="m-row-meta">{{ share(item) }}% от отложенного</span>
+          </span>
+          <span class="m-row-amount"><MobileMoney :value="item.amount" precise /></span>
+        </button>
+        <button class="m-envelope-row-edit" type="button" :aria-label="`Настроить конверт «${item.name}»`" @click="$emit('open', 'envelope', item)">
+          <MobileIcon name="dots" :size="20" />
+        </button>
+      </li>
+    </ul>
+    <p v-else class="m-empty">У вас пока нет конвертов.</p>
 
     <template v-if="budget.archivedEnvelopes.length">
       <button class="m-disclosure" type="button" :aria-expanded="showArchive" @click="showArchive = !showArchive">

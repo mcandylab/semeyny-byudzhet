@@ -1,7 +1,7 @@
 <script setup>
 // Demo data in memory: the real app over PocketBase is at /.
 const SCREENS = ["welcome", "home", "payday", "envelopes", "goals", "analytics", "settings"];
-const SHEETS = ["month", "expense", "operation", "envelope", "goal", "note", "salary", "family", "account"];
+const SHEETS = ["month", "expense", "operation", "envelope", "goal", "income", "salary", "family", "account"];
 
 const route = useRoute();
 const screen = SCREENS.includes(route.query.screen) ? route.query.screen : "home";

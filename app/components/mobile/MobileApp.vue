@@ -1,5 +1,10 @@
 <script setup>
 import { createDemoApi } from "~/utils/family-demo";
+import MobileIncomeAllocationSheet from "./MobileIncomeAllocationSheet.vue";
+import MobileIncomeSheet from "./MobileIncomeSheet.vue";
+import MobileMoneyAccountSheet from "./MobileMoneyAccountSheet.vue";
+import MobileMoneyOperationSheet from "./MobileMoneyOperationSheet.vue";
+import MobilePaydayActualSheet from "./MobilePaydayActualSheet.vue";
 
 const props = defineProps({
   // The real app passes a store over PocketBase; without it the screens show demo data.
@@ -23,12 +28,14 @@ const tabs = [
 
 const current = ref(props.screen);
 const activePayday = ref(props.payday);
+const bankAccountId = ref("");
 const sheet = ref(props.sheet);
 const sheetData = ref(null);
 const scroller = ref(null);
 
 const ready = computed(() => budget.phase === "ready");
 const showNav = computed(() => ready.value && tabs.some(tab => tab.key === current.value));
+const selectedMoneyAccount = computed(() => budget.moneyAccounts.find(account => account.id === bankAccountId.value) || null);
 
 function go(screen, options = {}) {
   if (options.payday) activePayday.value = options.payday;
@@ -52,10 +59,27 @@ function notify(message) {
   budget.notify(message);
 }
 
+function onPaydaySaved(message) {
+  const goalTransfer = sheetData.value?.goalTransfer;
+  if (!goalTransfer) {
+    notify(message);
+    return;
+  }
+  budget.notify(message);
+  open("payday-goal", goalTransfer);
+}
+
+function onMoneyAccountSaved(account) {
+  notify(account.kind === "card" ? "Карта сохранена" : "Счёт сохранён");
+}
+
 // Signing out closes whatever was open; signing in starts on the overview.
 watch(() => budget.phase, phase => {
   close();
-  if (phase === "signed-out") current.value = "home";
+  if (phase === "signed-out") {
+    current.value = "home";
+    bankAccountId.value = "";
+  }
 });
 </script>
 
@@ -74,7 +98,7 @@ watch(() => budget.phase, phase => {
           <button class="m-btn m-btn--primary" type="button" @click="budget.start()"><MobileIcon name="refresh" :size="20" />Повторить</button>
           <button class="m-text-btn" type="button" @click="budget.logout()">Войти под другим логином</button>
         </div>
-        <MobileHome v-else-if="current === 'home'" key="home" @go="go" @open="open" />
+        <MobileHome v-else-if="current === 'home'" key="home" :account="selectedMoneyAccount" @select-account="bankAccountId = $event" @go="go" @open="open" />
         <MobilePayday v-else-if="current === 'payday'" key="payday" :payday="activePayday" @go="go" @open="open" />
         <MobileEnvelopes v-else-if="current === 'envelopes'" key="envelopes" @go="go" @open="open" />
         <MobileGoals v-else-if="current === 'goals'" key="goals" @go="go" @open="open" />
@@ -99,20 +123,22 @@ watch(() => budget.phase, phase => {
           <span class="m-nav-label">{{ tab.label }}</span>
         </button>
       </div>
-      <button class="m-nav-add" type="button" aria-label="Записать операцию" @click="open('operation', { type: 'purchase' })">
-        <MobileIcon name="plus" :size="26" />
-      </button>
     </nav>
 
     <Transition name="m-slide" :duration="320">
       <div v-if="sheet && ready" class="m-overlay" @click.self="close">
         <MobileMonthSheet v-if="sheet === 'month'" @close="close" />
         <MobileExpenseSheet v-else-if="sheet === 'expense'" :data="sheetData" @close="close" @done="notify" />
-        <MobileOperationSheet v-else-if="sheet === 'operation'" :data="sheetData" @close="close" @done="notify" />
+        <MobileOperationSheet v-else-if="sheet === 'operation'" :data="sheetData" @close="close" @done="notify" @open="open" />
+        <MobileMoneyAccountSheet v-else-if="sheet === 'money-account'" :account="sheetData" @close="close" @saved="onMoneyAccountSaved" />
+        <MobileMoneyOperationSheet v-else-if="sheet === 'money-operation'" :data="sheetData" @close="close" @done="notify" @open="open" />
         <MobileEnvelopeSheet v-else-if="sheet === 'envelope'" :data="sheetData" @close="close" @done="notify" />
         <MobileGoalSheet v-else-if="sheet === 'goal'" :data="sheetData" @close="close" @done="notify" />
-        <MobileNoteSheet v-else-if="sheet === 'note'" @close="close" @done="notify" />
+        <MobileIncomeSheet v-else-if="sheet === 'income'" @close="close" @open="open" />
+        <MobileIncomeAllocationSheet v-else-if="sheet === 'income-allocation'" :data="sheetData" @close="close" @done="notify" @open="open" />
         <MobileSalarySheet v-else-if="sheet === 'salary'" @close="close" @done="notify" />
+        <MobilePaydayActualSheet v-else-if="sheet === 'payday-actual'" :data="sheetData" @close="close" @done="onPaydaySaved" />
+        <MobilePaydayGoalSheet v-else-if="sheet === 'payday-goal'" :data="sheetData" @close="close" @done="notify" @open="open" />
         <MobileFamilySheet v-else-if="sheet === 'family'" @close="close" @done="notify" />
         <MobileAccountSheet v-else-if="sheet === 'account'" @close="close" @done="notify" />
       </div>

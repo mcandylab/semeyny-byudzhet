@@ -2,7 +2,8 @@
 // (composables/useFamilyBudget.js) and the MCP server for agents (mcp/) build it
 // the same way, so an agent sees the same totals as the home screen.
 
-import { byPosition, dayFromPb } from "./family";
+import { byPosition, dayFromPb } from "./family.js";
+import { normalizeGoalSchedule } from "./budget.js";
 
 export function goalFromRecord(record) {
   return {
@@ -10,7 +11,9 @@ export function goalFromRecord(record) {
     name: record.name,
     target: record.target || 0,
     saved: record.saved || 0,
+    updated: record.updated || "",
     planned: record.planned || 0,
+    schedule: normalizeGoalSchedule(record.schedule),
     payday: Number(record.payday) || 0,
     dueDate: dayFromPb(record.due_date),
     closed: Boolean(record.closed),

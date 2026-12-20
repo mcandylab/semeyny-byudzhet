@@ -206,6 +206,7 @@ function toImport(state, source) {
       target: goal.target,
       saved: goal.saved,
       planned: goal.planned,
+      schedule: goal.schedule,
       due_date: goal.dueDate,
       payday: goal.payday ? String(goal.payday) : "",
       closed: goal.closed,

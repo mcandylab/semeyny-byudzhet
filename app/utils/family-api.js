@@ -6,7 +6,8 @@ import PocketBase from "pocketbase";
 
 export const COLLECTIONS = [
   "households", "users", "categories", "expenses", "expense_payments",
-  "envelopes", "operations", "goals", "workday_overrides", "invites"
+  "envelopes", "operations", "goals", "workday_overrides", "payday_actuals", "other_income", "income_goal_contributions", "payday_goal_contributions",
+  "money_accounts", "money_account_operations", "invites"
 ];
 // Categories are fixed by the schema; everything else can change on another device.
 const LIVE_COLLECTIONS = COLLECTIONS.filter(name => name !== "categories");
@@ -53,9 +54,19 @@ export function createPocketbaseApi(baseUrl) {
     update: (name, id, data) => pb.collection(name).update(id, data),
     remove: (name, id) => pb.collection(name).delete(id),
 
+    moveListItem: (collection, body) => pb.send(`/api/family/${collection}/move`, { method: "POST", body }),
     // Operations change envelope balances on the server in one transaction.
     recordOperation: body => pb.send("/api/family/operations", { method: "POST", body }),
     undoOperation: id => pb.send(`/api/family/operations/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    savePaydayActual: body => pb.send("/api/family/payday-actual", { method: "PUT", body }),
+    updateOtherIncome: (id, body) => pb.send(`/api/family/other-income/${encodeURIComponent(id)}`, { method: "PATCH", body }),
+    contributeIncomeToGoal: body => pb.send(
+      `/api/family/${body.payday_actual ? "payday-actual" : "other-income"}/goal-contributions`, { method: "POST", body }
+    ),
+    undoPaydayGoalPlan: (id, amount) => pb.send(
+      `/api/family/payday-actual/goal-contributions/${encodeURIComponent(id)}`, { method: "DELETE", body: { amount } }
+    ),
+    recordAccountOperation: body => pb.send("/api/family/account-operations", { method: "POST", body }),
 
     async changePassword(user, oldPassword, password) {
       await pb.collection("users").update(user.id, { oldPassword, password, passwordConfirm: password });
