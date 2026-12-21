@@ -58,7 +58,7 @@ async function save() {
   if (done && free) return emit("done", "Свободный остаток изменён");
   if (!item && payload.id) createdId.value = payload.id;
   if (done && !item && group.value) {
-    const linked = budget.saveEnvelopeGroup({ ...group.value, members: [...group.value.members, payload.id] });
+    const linked = await budget.saveEnvelopeGroup({ ...group.value, members: [...group.value.members, payload.id] });
     emit("done", linked ? "Статья добавлена" : "Конверт создан отдельно. Добавьте его через настройки группы.");
     return;
   }
@@ -77,17 +77,20 @@ async function archive() {
   if (done) emit("done", item.archived ? `«${item.name}» снова в конвертах` : `«${item.name}» убран в архив`);
 }
 
-function excludeFromEnvelopes() {
-  if (budget.setAccountOnly(item, true)) emit("done", "Сумма осталась на счетах");
+async function excludeFromEnvelopes() {
+  busy.value = true;
+  const excluded = await budget.setAccountOnly(item, true);
+  busy.value = false;
+  if (excluded) emit("done", "Сумма осталась на счетах");
 }
 </script>
 
 <template>
   <MobileSheet v-if="accountOnlyPrompt" title="Убрать из конвертов?" :eyebrow="item.name" @close="accountOnlyPrompt = false">
     <p><b><MobileMoney :value="item.amount" /></b> останутся на счетах. Сумма в конвертах уменьшится до <b><MobileMoney :value="roundMoney(budget.envelopeTotal - item.amount)" /></b>.</p>
-    <p class="m-muted">Это настройка только для этого браузера. История сохранится. Вернуть конверт можно в настройках.</p>
+    <p class="m-muted">Конверт пропадёт из списка у всей семьи. История сохранится. Вернуть его можно в настройках.</p>
     <template #footer>
-      <button type="button" class="m-btn m-btn--primary" @click="excludeFromEnvelopes">Оставить только на счетах</button>
+      <button type="button" class="m-btn m-btn--primary" :disabled="busy" @click="excludeFromEnvelopes">Оставить только на счетах</button>
     </template>
   </MobileSheet>
   <MobileSheet v-else :title="free ? 'Свободный остаток' : item ? item.name : group ? 'Новая статья' : 'Новый конверт'" :eyebrow="free ? item.name : item?.archived ? 'В архиве' : group?.name || 'Деньги, отложенные на дело'" @close="$emit('close')">

@@ -19,6 +19,22 @@ const envelopes = computed(() => budget.envelopeRows.map(item => {
   return { ...item, plan, purposes };
 }).sort((a, b) => Number(a.amount === 0) - Number(b.amount === 0)));
 const collapsed = ref(new Set());
+
+// Settings made before the family shared them, counted for the offer to take them over.
+const sharing = ref(false);
+const local = computed(() => {
+  const found = budget.localSettings;
+  return found && [
+    [found.groups, ["объединённый конверт", "объединённых конверта", "объединённых конвертов"]],
+    [found.reserves, ["распределение", "распределения", "распределений"]],
+    [found.account_only, ["скрытый конверт", "скрытых конверта", "скрытых конвертов"]]
+  ].filter(([list]) => list.length).map(([list, forms]) => plural(list.length, forms)).join(", ");
+});
+async function shareLocal() {
+  sharing.value = true;
+  await budget.shareLocalSettings();
+  sharing.value = false;
+}
 const accountSplits = computed(() => envelopeAccountSplits(budget.accounts, budget.envelopes, budget.accountBreakdowns));
 function shortAccountName(account) {
   const short = account.name.replace(/,\s*семейный сч[её]т$/iu, "").replace(/ Алены$/u, " Алёны");
@@ -102,6 +118,13 @@ async function undo(item) {
       </div>
       <p v-if="budget.accountOnly.length" class="m-panel-hint">Здесь учтены только конверты из списка. Все деньги на картах и счетах видны в обзоре.</p>
       <p v-else class="m-panel-hint">Это уже имеющиеся деньги. Они не прибавляются к свободному остатку от будущей зарплаты.</p>
+    </section>
+
+    <section v-if="local" class="m-card m-mt m-share-local" aria-label="Настройки конвертов из этого браузера">
+      <h2 class="m-h2"><b>Настройки только в этом браузере</b></h2>
+      <p class="m-muted">Остальная семья их не видит: {{ local }}. Суммы при переносе не изменятся.</p>
+      <button class="m-btn m-btn--primary" type="button" :disabled="sharing" @click="shareLocal">{{ sharing ? 'Переношу…' : 'Перенести для всей семьи' }}</button>
+      <button class="m-text-btn" type="button" :disabled="sharing" @click="budget.dismissLocalSettings()">Не переносить</button>
     </section>
 
     <div class="m-bar m-bar--lg m-mt" aria-hidden="true">

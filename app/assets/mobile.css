@@ -513,6 +513,9 @@ html.m-gallery-html body { background: #ebebeb; }
 
 .m-envelope-list-head { align-items: center; margin-bottom: 8px; }
 .m-envelope-list-head .m-text-btn { min-height: 44px; gap: 5px; font-size: 13px; }
+.m-share-local .m-muted { margin-top: 8px; }
+.m-share-local .m-btn { width: 100%; margin-top: 14px; }
+.m-share-local .m-text-btn { justify-content: center; width: 100%; margin-top: 4px; }
 .m-envelope-list { padding: 0 10px 0 12px; }
 .m-envelope-row { display: flex; flex-wrap: wrap; align-items: center; column-gap: 4px; }
 .m-envelope-row + .m-envelope-row { border-top: 1px solid var(--m-line); }

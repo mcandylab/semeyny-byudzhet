@@ -7,28 +7,37 @@ export function freeBalanceEnvelope(envelopes) {
     item.name.trim().replace(/\s+/g, " ").toLowerCase() === "свободный остаток");
 }
 
-export function validReservePlan(plan) {
-  return Boolean(plan?.id && Array.isArray(plan.items) && plan.items.every(item =>
-    item?.id && typeof item.name === "string" && item.name.trim() &&
-    Number.isFinite(item.amount) && item.amount >= 0 && Array.isArray(item.purchases)));
+// How much was spent from each item of the plans: a purchase names its item in `reserve`,
+// so undoing the purchase gives the money back to the item by itself.
+export function spentByReserve(operations) {
+  const spent = new Map();
+  for (const { type, reserve, amount } of operations) {
+    if (type === "purchase" && reserve) spent.set(reserve, roundMoney((spent.get(reserve) || 0) + amount));
+  }
+  return spent;
 }
 
 // These amounts partition existing money. Never add them to the account or
-// envelope totals. Purchases that were undone disappear from the ledger.
-export function reserveBreakdown(envelope, plan, operations) {
-  const items = plan.items.map(item => {
-    const spent = item.purchases.reduce((sum, id) => {
-      const op = operations.get(id);
-      return op?.type === "purchase" && op.envelope === envelope.id ? sum + op.amount : sum;
-    }, 0);
-    return { ...item, spent: roundMoney(spent), amount: Math.max(0, roundMoney(item.amount - spent)) };
+// envelope totals. The plan keeps full sums, the view shows what is left of them.
+export function reserveBreakdown(envelope, plan, spentByItem) {
+  const items = plan.items.map(({ id, name, amount }) => {
+    const spent = spentByItem.get(id) || 0;
+    return { id, name, spent, amount: Math.max(0, roundMoney(amount - spent)) };
   });
   const reserved = roundMoney(items.reduce((sum, item) => sum + item.amount, 0));
   // unassigned already excludes the deposits earmarked in PocketBase.
   const balance = roundMoney(envelope.unassigned - reserved);
   return {
-    id: envelope.id, name: envelope.name, onHome: plan.onHome, items,
+    id: envelope.id, name: envelope.name, onHome: Boolean(plan.on_home), items,
     minimum: roundMoney(envelope.amount - balance),
     free: Math.max(0, balance), shortage: Math.max(0, -balance)
   };
+}
+
+// The plan as a person saw it. The server compares it with the current one, so an
+// edit never overwrites what somebody else changed or spent meanwhile.
+export function reserveSnapshot(breakdown) {
+  return breakdown
+    ? { on_home: breakdown.onHome, items: breakdown.items.map(({ id, name, amount }) => ({ id, name, amount })) }
+    : null;
 }

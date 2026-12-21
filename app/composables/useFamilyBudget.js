@@ -8,6 +8,9 @@ import { goalFromRecord, planFromRecords } from "~/utils/family-plan";
 import { actualPaydayBalance, goalScheduleProgress, paydayGoalPlan } from "~/utils/payday-actual";
 import { otherIncomeBalances } from "~/utils/other-income";
 import { activeEnvelopePurposes, unassignedEnvelopeMoney } from "~/utils/envelope-purposes";
+import { envelopeOptions as optionsOf, groupEnvelopeRows } from "~/utils/envelope-groups";
+import { closeLocalSettings, pendingLocalSettings, readLocalSettings } from "~/utils/envelope-import";
+import { freeBalanceEnvelope, reserveBreakdown, reserveSnapshot, spentByReserve } from "~/utils/envelope-reserves";
 import { envelopeMonthFlow, visibleEnvelopeBalances } from "~/utils/envelope-visibility";
 import { accountBreakdown } from "~/utils/account-breakdown";
 import {
@@ -15,7 +18,7 @@ import {
 } from "~/utils/family";
 
 const BUDGET_KEY = Symbol("family-budget");
-const emptyDb = () => ({ ...Object.fromEntries(COLLECTIONS.map(name => [name, []])), envelopePurposesAvailable: false });
+const emptyDb = () => ({ ...Object.fromEntries(COLLECTIONS.map(name => [name, []])), envelopePurposesAvailable: false, envelopeSettingsAvailable: false });
 
 export function provideFamilyBudget(budget) {
   provide(BUDGET_KEY, budget);
@@ -84,31 +87,28 @@ export function createFamilyBudget(api) {
     };
   }));
   const activeEnvelopes = computed(() => allEnvelopes.value.filter(item => !item.archived));
-  const visibility = useEnvelopePreferences(household, "account-only", row =>
-    row?.id && typeof row.name === "string" && Number.isFinite(row.amount) && row.amount > 0, api.demo, notify);
-  const envelopeView = computed(() => visibleEnvelopeBalances(activeEnvelopes.value, visibility.entries.value));
+  const envelopeView = computed(() => visibleEnvelopeBalances(activeEnvelopes.value,
+    db.envelopes.filter(record => record.account_only).map(record => ({ ...record.account_only, id: record.id }))));
   const envelopes = computed(() => envelopeView.value.visible);
   const accountOnly = computed(() => envelopeView.value.accountOnly);
   const envelopeTotal = computed(() => envelopeView.value.total);
-  const grouping = useEnvelopeGroups(household, envelopes, api.demo, notify);
-  const { reserves, freeEnvelope, homeReserves, saveReserves, linkPurchase } = useEnvelopeReserves(household, envelopes, db, api.demo, notify);
+  const envelopeGroups = computed(() => [...db.envelope_groups]
+    .sort((a, b) => String(a.created).localeCompare(String(b.created)))
+    .map(record => ({ id: record.id, name: record.name, category: categoryOf(record), members: record.members, updated: record.updated })));
+  const envelopeRows = computed(() => groupEnvelopeRows(envelopes.value, envelopeGroups.value));
+  const envelopeOptions = computed(() => optionsOf(envelopeRows.value));
+  // What the unassigned money of an envelope is set aside for, by envelope ID.
+  const reserves = computed(() => {
+    const plans = Object.fromEntries(db.envelopes.map(record => [record.id, record.reserve_plan]));
+    const spent = spentByReserve(db.operations);
+    return Object.fromEntries(envelopes.value.filter(item => plans[item.id])
+      .map(item => [item.id, reserveBreakdown(item, plans[item.id], spent)]));
+  });
+  const freeEnvelope = computed(() => freeBalanceEnvelope(envelopes.value));
+  const homeReserves = computed(() => Object.values(reserves.value).filter(plan =>
+    plan.onHome && plan.free > 0 && plan.id !== freeEnvelope.value?.id));
   const archivedEnvelopes = computed(() => allEnvelopes.value.filter(item => item.archived));
   const envelopeById = computed(() => Object.fromEntries(allEnvelopes.value.map(item => [item.id, item])));
-
-  function setAccountOnly({ id, name, amount }, enabled) {
-    const next = visibility.entries.value.filter(item => item.id !== id);
-    if (enabled) {
-      const current = envelopes.value.find(item => item.id === id);
-      if (!current || current.name !== name || current.amount !== amount || !amount ||
-          current.purposes.length || reserves.value[id] || freeEnvelope.value?.id === id ||
-          grouping.envelopeGroups.value.some(group => group.members.includes(id))) {
-        notify("Конверт изменился. Проверьте его остаток и назначения.", "error");
-        return false;
-      }
-      next.push({ id, name, amount });
-    }
-    return visibility.save(next);
-  }
 
   // Where the money of the envelopes lies; together the accounts hold exactly as much.
   const allAccounts = computed(() => [...db.accounts].sort(byPosition).map(record => {
@@ -216,7 +216,7 @@ export function createFamilyBudget(api) {
 
   const lastChange = computed(() => [
     "households", "expenses", "expense_payments", "envelopes", "accounts", "operations", "goals", "workday_overrides",
-    "payday_actuals", "other_income", "income_goal_contributions"
+    "payday_actuals", "other_income", "income_goal_contributions", "envelope_groups"
   ]
     .flatMap(name => db[name].map(record => record.updated || record.created || ""))
     .sort()
@@ -250,6 +250,7 @@ export function createFamilyBudget(api) {
     const data = await api.load(user.value);
     for (const name of COLLECTIONS) db[name] = data[name];
     db.envelopePurposesAvailable = data.envelopePurposesAvailable;
+    db.envelopeSettingsAvailable = data.envelopeSettingsAvailable;
     online.value = true;
   }
 
@@ -279,6 +280,7 @@ export function createFamilyBudget(api) {
     api.logout().catch(() => {});
     user.value = null;
     Object.assign(db, emptyDb());
+    localEntries.value = null;
     phase.value = "signed-out";
     connectedBefore = false;
     if (message) notify(message, "error");
@@ -300,6 +302,7 @@ export function createFamilyBudget(api) {
       user.value = await api.refresh();
       await reload();
       await api.subscribe(live);
+      findLocalSettings();
       phase.value = "ready";
     } catch (error) {
       if ([401, 403, 404].includes(error?.status)) {
@@ -559,6 +562,79 @@ export function createFamilyBudget(api) {
     return run(async () => put("accounts", await api.saveAccountBreakdown(id, form)), "Не удалось сохранить назначения");
   }
 
+  // How the family arranges its envelopes: seen by everyone, never changes a balance.
+  function changeSettings(task, fallback) {
+    return run(async () => {
+      if (!db.envelopeSettingsAvailable) throw inputError("Эта настройка появится после обновления сервера");
+      await task();
+    }, fallback);
+  }
+
+  // `updated` is the group as it was opened: the server refuses to overwrite a newer one.
+  function saveEnvelopeGroup({ id, name, category, members, updated }) {
+    return changeSettings(async () => put("envelope_groups", await api.saveEnvelopeGroup(id, {
+      name: name.trim(), category: idByCode.value[category] || idByCode.value.other, members, updated
+    })), "Не удалось сохранить состав конверта");
+  }
+
+  function deleteEnvelopeGroup({ id, updated }) {
+    return changeSettings(async () => {
+      const current = db.envelope_groups.find(record => record.id === id);
+      if (current && current.updated !== updated) throw inputError("Состав конверта изменился. Откройте его заново.");
+      // Somebody else may have separated them a moment ago.
+      await api.remove("envelope_groups", id).catch((error) => { if (error?.status !== 404) throw error; });
+      drop("envelope_groups", id);
+    }, "Не удалось разъединить конверты");
+  }
+
+  // `rows` hold what is left for each item; `original` is the plan as it was opened.
+  function saveReserves(id, rows, onHome, original) {
+    return changeSettings(async () => put("envelopes", await api.saveEnvelopeReserves(id, {
+      items: rows, on_home: onHome, expected: reserveSnapshot(original)
+    })), "Не удалось сохранить распределение");
+  }
+
+  function setAccountOnly({ id, name, amount }, enabled) {
+    return changeSettings(async () => put("envelopes", await api.setEnvelopeAccountOnly(id, { enabled, name, amount })),
+      "Не удалось изменить список конвертов");
+  }
+
+  // Settings this browser kept before they were shared (utils/envelope-import.js).
+  const localEntries = ref(null);
+  const localSettings = computed(() => localEntries.value && db.envelopeSettingsAvailable
+    ? pendingLocalSettings(localEntries.value, { envelopes: db.envelopes, groups: db.envelope_groups })
+    : null);
+
+  function findLocalSettings() {
+    localEntries.value = null;
+    if (api.demo || !household.value) return;
+    try {
+      localEntries.value = readLocalSettings(localStorage, household.value.id);
+      // Everything here is already arranged by the family, so never offer it again.
+      if (localEntries.value && db.envelopeSettingsAvailable && !localSettings.value) dismissLocalSettings();
+    } catch {
+      // Storage may be closed by the browser: then there is nothing to take over.
+    }
+  }
+
+  function dismissLocalSettings() {
+    localEntries.value = null;
+    try {
+      closeLocalSettings(localStorage, household.value.id);
+    } catch {}
+  }
+
+  async function shareLocalSettings() {
+    let skipped = 0;
+    const done = await changeSettings(async () => {
+      ({ skipped } = await api.importEnvelopeSettings(localSettings.value));
+      dismissLocalSettings();
+      await reload().catch(() => {});
+    }, "Не удалось перенести настройки");
+    if (done) notify(skipped ? `Настройки перенесены, пропущено: ${skipped}. Проверьте конверты` : "Теперь эти настройки видит вся семья");
+    return done;
+  }
+
   function saveListOrder(collection, form, fallback) {
     return run(async () => {
       const items = await api.moveListItem(collection, form);
@@ -568,7 +644,7 @@ export function createFamilyBudget(api) {
   const moveEnvelope = form => saveListOrder("envelopes", form, "Не удалось сохранить порядок конвертов");
   const moveGoal = form => saveListOrder("goals", form, "Не удалось сохранить порядок целей");
 
-  async function recordOperation(form) {
+  function recordOperation(form) {
     const transfer = form.type === "transfer" || form.type === "account_transfer";
     const body = { type: form.type, name: form.name?.trim(), amount: form.amount, days: form.type === "purchase" ? form.days : 0, date: form.date };
     if (form.type === "account_transfer") Object.assign(body, { account: form.account, to_account: form.toAccount });
@@ -576,11 +652,11 @@ export function createFamilyBudget(api) {
     else Object.assign(body, { envelope: form.envelope, account: form.account });
     if (form.type === "deposit" && form.purposeName?.trim()) body.purpose_name = form.purposeName.trim();
     if (form.type === "purchase" && form.purposeDeposit) body.purpose_deposit = form.purposeDeposit;
+    if (form.reserveId) body.reserve = form.reserveId;
     // A deposit may hand out an income or a payday that was already received.
     if (form.otherIncome) body.other_income = form.otherIncome;
     if (form.paydayActual) body.payday_actual = form.paydayActual;
-    let warning = "";
-    const done = await run(async () => {
+    return run(async () => {
       if (accountOnly.value.some(item => item.id === body.envelope || item.id === body.to_envelope)) {
         throw inputError("Этот конверт убран из списка. Выберите другой.");
       }
@@ -594,14 +670,8 @@ export function createFamilyBudget(api) {
       } else if (plan && !body.purpose_deposit && (body.type === "purchase" || body.type === "transfer") && body.amount > plan.free) {
         throw inputError("Недостаточно свободных денег в конверте");
       }
-      const moved = await api.recordOperation(body);
-      putMoved(moved);
-      if (form.reserveId && !linkPurchase(body.envelope, form.reserveId, moved.operation?.id)) {
-        // The purchase succeeded. Never offer to retry a completed charge.
-        warning = "Расход записан. Проверьте распределение в конверте.";
-      }
+      putMoved(await api.recordOperation(body));
     }, transfer ? "Не удалось перевести деньги" : "Не удалось записать операцию");
-    return warning || done;
   }
 
   function undoOperation(id) {
@@ -721,7 +791,9 @@ export function createFamilyBudget(api) {
     demo: Boolean(api.demo),
     db, user, phase, loadError, online, saving, status, month, toast,
     household, isOwner, expenses, envelopes, archivedEnvelopes, envelopeById, envelopePurposesAvailable,
-    ...grouping, reserves, freeEnvelope, homeReserves, saveReserves, accountOnly, envelopeTotal, setAccountOnly,
+    envelopeGroups, envelopeRows, envelopeOptions, saveEnvelopeGroup, deleteEnvelopeGroup,
+    reserves, freeEnvelope, homeReserves, saveReserves, accountOnly, envelopeTotal, setAccountOnly,
+    localSettings, shareLocalSettings, dismissLocalSettings,
     accounts, archivedAccounts, accountById, accountsTotal, accountBreakdowns, accountDescriptionsAvailable, operations, operationGroups, otherIncome,
     goals, closedGoals, calc, calendarPaydays, current, paydayAt, getPaydayActual, getPaydayBalance, getPaydayGoalProgress, getGoalScheduleProgress,
     goalFundingSources, autoWorkdays, workdaysManual, categoryTotals, monthFlow,

@@ -177,7 +177,6 @@ async function submit() {
   });
   busy.value = false;
   if (!done) return;
-  if (typeof done === "string") return emit("done", done);
   const title = name.value.trim() || DEFAULTS[operationKind][0];
   const sum = fmt(amount.value);
   const where = budget.accounts.length > 1 ? ` (${fromAccount})` : "";

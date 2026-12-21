@@ -190,7 +190,7 @@ onBeforeUnmount(() => {
           <button type="button" class="m-chip m-chip--button m-chip--sm" @click="budget.setAccountOnly(item, false)">Вернуть в конверты</button>
         </div>
       </div>
-      <p class="m-hint">Действует в этом браузере. Если сумма изменится, конверт снова появится в списке.</p>
+      <p class="m-hint">Так видит вся семья. Если сумма изменится, конверт снова появится в списке.</p>
     </template>
 
     <p class="m-group-title">Данные</p>

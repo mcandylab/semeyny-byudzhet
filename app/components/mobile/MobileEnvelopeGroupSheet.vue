@@ -8,6 +8,7 @@ const group = budget.envelopeGroups.find(row => row.id === props.data?.id);
 const name = ref(group?.name || "");
 const category = ref(group?.category || "other");
 const selected = ref([...(group?.members || [])]);
+const busy = ref(false);
 const choices = computed(() => {
   const used = new Set(budget.envelopeGroups.filter(row => row.id !== group?.id).flatMap(row => row.members));
   return budget.envelopes.filter(item => !used.has(item.id))
@@ -17,15 +18,22 @@ const included = computed(() => choices.value.filter(item => selected.value.incl
 const total = computed(() => included.value.reduce((sum, item) => sum + Math.round(item.amount * 100), 0) / 100);
 const duplicate = computed(() => budget.envelopeRows.some(row =>
   row.id !== group?.id && row.name.toLowerCase() === name.value.trim().toLowerCase()));
-const ready = computed(() => name.value.trim() && !duplicate.value && included.value.length >= (group ? 1 : 2));
+const ready = computed(() => !busy.value && name.value.trim() && !duplicate.value && included.value.length >= (group ? 1 : 2));
 
-function save() {
+async function save() {
   if (!ready.value) return;
-  const saved = budget.saveEnvelopeGroup({ id: group?.id, name: name.value, category: category.value, members: selected.value });
+  busy.value = true;
+  const saved = await budget.saveEnvelopeGroup({
+    id: group?.id, updated: group?.updated, name: name.value, category: category.value, members: selected.value
+  });
+  busy.value = false;
   if (saved) emit("done", group ? "Состав конверта сохранён" : `Конверты объединены в «${name.value.trim()}»`);
 }
-function separate() {
-  if (budget.saveEnvelopeGroup(group, true)) emit("done", "Статьи снова показаны отдельными конвертами");
+async function separate() {
+  busy.value = true;
+  const separated = await budget.deleteEnvelopeGroup(group);
+  busy.value = false;
+  if (separated) emit("done", "Статьи снова показаны отдельными конвертами");
 }
 </script>
 
@@ -44,7 +52,7 @@ function separate() {
     </div>
     <div class="m-field">
       <span class="m-field-label">Какие конверты станут статьями</span>
-      <p class="m-hint m-hint--flush">Группировка действует в этом браузере. Суммы и история сохранятся.</p>
+      <p class="m-hint m-hint--flush">Так конверты увидит вся семья. Суммы и история сохранятся.</p>
       <ul class="m-list" aria-label="Статьи конверта">
         <li v-for="item in choices" :key="item.id">
           <label class="m-group-choice">
@@ -55,7 +63,7 @@ function separate() {
         </li>
       </ul>
     </div>
-    <button v-if="group" type="button" class="m-text-btn" @click="separate">
+    <button v-if="group" type="button" class="m-text-btn" :disabled="busy" @click="separate">
       <MobileIcon name="undo" :size="18" />Разъединить конверты
     </button>
     <template #footer>
