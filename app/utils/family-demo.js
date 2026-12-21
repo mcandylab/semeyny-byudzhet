@@ -5,6 +5,7 @@
 import { currentPayday, dateKey, normalizeGoalSchedule, roundMoney } from "./budget.js";
 import { accountLabel, byPosition, CATEGORY_META, dayToPb, monthKey } from "./family.js";
 import { activeEnvelopePurposes, unassignedEnvelopeMoney } from "./envelope-purposes.js";
+import { reserveBreakdown, reserveSnapshot, spentByReserve } from "./envelope-reserves.js";
 import { otherIncomeBalances } from "./other-income.js";
 import { actualPaydayBalance, paydayGoalProgress } from "./payday-actual.js";
 
@@ -58,7 +59,7 @@ function snapshot() {
     { id: "demoenvelope005", name: "Детям", balance: 5200, category: "family" },
     { id: "demoenvelope006", name: "Бензин", balance: 3800, category: "auto" },
     { id: "demoenvelope007", name: "Отложено", balance: 2500, category: "obligations" }
-  ], item => ({ ...item, archived: false, category: `cat_${item.category}` }));
+  ], item => ({ reserve_plan: null, account_only: null, ...item, archived: false, category: `cat_${item.category}` }));
 
   // Together the accounts hold what the envelopes hold.
   const accounts = rows([
@@ -79,6 +80,7 @@ function snapshot() {
 
   return {
     envelopePurposesAvailable: true,
+    envelopeSettingsAvailable: true,
     households: [{ id: household, name: "Семейный бюджет", salary: 180000, tithe_rate: 10, created: stamp(), updated: stamp() }],
     users: [
       { id: "demouserowner01", username: "anna", name: "Анна", role: "owner", household, created: stamp(), updated: stamp() },
@@ -88,6 +90,7 @@ function snapshot() {
     expenses,
     expense_payments: ["demoexpense0001", "demoexpense0002", "demoexpense0003", "demoexpense0006"].map((expense, index) => ({ id: `demopayment000${index}`, expense, month, created: stamp() })),
     envelopes,
+    envelope_groups: [],
     accounts,
     operations: [
       operation("demooperation01", "demoenvelope003", "demoaccount0001", "purchase", "Продукты", 2339.4, 2, 0),
@@ -119,8 +122,22 @@ export function createDemoApi({ signedIn = true } = {}) {
   let user = signedIn ? db.users[0] : null;
   const find = (name, id) => db[name].find(record => record.id === id) || fail("Запись не найдена");
 
-  function checkEnvelopeDebit(envelope, amount, purposeId) {
+  // What the plan of an envelope leaves for each item and free, as the screens show it.
+  function planOf(envelope) {
     const purposes = activeEnvelopePurposes(db.operations)[envelope.id] || [];
+    const view = { ...envelope, amount: envelope.balance, unassigned: unassignedEnvelopeMoney(envelope.balance, purposes) };
+    return envelope.reserve_plan ? reserveBreakdown(view, envelope.reserve_plan, spentByReserve(db.operations)) : null;
+  }
+
+  function checkEnvelopeDebit(envelope, amount, purposeId, reserveId) {
+    const purposes = activeEnvelopePurposes(db.operations)[envelope.id] || [];
+    const plan = planOf(envelope);
+    if (reserveId) {
+      const item = plan?.items.find(row => row.id === reserveId);
+      if (!item || plan.shortage || amount > item.amount) fail("На это назначение отложено меньше указанной суммы");
+      return undefined;
+    }
+    if (!purposeId && plan && amount > plan.free) fail(`В конверте «${envelope.name}» недостаточно денег без назначения`);
     if (purposeId) {
       const purpose = purposes.find(item => item.id === purposeId);
       if (!purpose || amount > purpose.amount) fail("На это назначение отложено меньше указанной суммы");
@@ -175,6 +192,7 @@ export function createDemoApi({ signedIn = true } = {}) {
       // PocketBase initializes number fields to zero, including empty envelopes.
       if (name === "envelopes" || name === "accounts") record.balance ??= 0;
       if (name === "accounts") record.manual_breakdown = null;
+      if (name === "envelopes") Object.assign(record, { reserve_plan: null, account_only: null });
       if (name === "invites") {
         const code = Array.from({ length: 8 }, () => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[Math.floor(Math.random() * 32)]).join("");
         Object.assign(record, { code, created_by: user.id, expires_at: stamp(new Date(Date.now() + 72 * 3600000)), used_by: "", used_at: "" });
@@ -184,6 +202,34 @@ export function createDemoApi({ signedIn = true } = {}) {
     },
     async update(name, id, data) {
       return clone(Object.assign(find(name, id), data, { updated: stamp() }));
+    },
+    async saveEnvelopeGroup(id, { name, category, members, updated }) {
+      const group = id ? find("envelope_groups", id) : { id: newId(), household: db.households[0].id, created: stamp() };
+      if (id && group.updated !== updated) fail("Состав конверта изменился. Откройте его заново");
+      if (db.envelope_groups.some(other => other !== group && other.members.some(member => members.includes(member)))) {
+        fail("Одна из статей уже входит в другой конверт");
+      }
+      for (const member of members) find("envelopes", member).account_only = null;
+      Object.assign(group, { name, category, members: clone(members), updated: stamp() });
+      if (!id) db.envelope_groups.push(group);
+      return clone(group);
+    },
+    async saveEnvelopeReserves(id, { items, on_home, expected }) {
+      const envelope = find("envelopes", id);
+      const plan = planOf(envelope);
+      if (JSON.stringify(reserveSnapshot(plan)) !== JSON.stringify(expected)) fail("Назначения изменились. Откройте их заново");
+      const unassigned = unassignedEnvelopeMoney(envelope.balance, activeEnvelopePurposes(db.operations)[id] || []);
+      if (roundMoney(items.reduce((sum, item) => sum + item.amount, 0)) > unassigned) fail("Сумма назначений больше остатка в конверте");
+      const spent = item => plan?.items.find(row => row.id === item.id)?.spent || 0;
+      envelope.reserve_plan = items.length || on_home
+        ? { on_home, items: items.map(item => ({ ...item, amount: roundMoney(item.amount + spent(item)) })) }
+        : null;
+      return clone(Object.assign(envelope, { account_only: null, updated: stamp() }));
+    },
+    async setEnvelopeAccountOnly(id, { enabled, name, amount }) {
+      const envelope = find("envelopes", id);
+      if (enabled && (envelope.name !== name || envelope.balance !== amount)) fail("Конверт изменился. Проверьте его остаток и назначения");
+      return clone(Object.assign(envelope, { account_only: enabled ? { name, amount } : null, updated: stamp() }));
     },
     async saveAccountBreakdown(id, { updated, items, reset }) {
       const account = find("accounts", id);
@@ -307,7 +353,8 @@ export function createDemoApi({ signedIn = true } = {}) {
       };
       if ((body.other_income || body.payday_actual) && body.type !== "deposit") fail("Доход можно распределить только пополнением конверта");
       const purposeName = String(body.purpose_name || "").trim().slice(0, 120);
-      if ((purposeName && body.type !== "deposit") || (body.purpose_deposit && !["purchase", "transfer"].includes(body.type))) {
+      if ((purposeName && body.type !== "deposit") || (body.purpose_deposit && body.reserve) ||
+          ((body.purpose_deposit || body.reserve) && !["purchase", "transfer"].includes(body.type))) {
         fail("Проверьте назначение операции");
       }
       const source = allocationSource(body.other_income, body.payday_actual, body.amount);
@@ -324,7 +371,7 @@ export function createDemoApi({ signedIn = true } = {}) {
         parts.envelope = find("envelopes", body.envelope);
         parts.toEnvelope = find("envelopes", body.to_envelope);
         if (parts.toEnvelope === parts.envelope) fail("Выберите другой конверт, куда переводить");
-        purpose = checkEnvelopeDebit(parts.envelope, body.amount, body.purpose_deposit);
+        purpose = checkEnvelopeDebit(parts.envelope, body.amount, body.purpose_deposit, body.reserve);
         move(parts.envelope, -body.amount, "В конверте");
         move(parts.toEnvelope, body.amount);
       } else {
@@ -332,7 +379,7 @@ export function createDemoApi({ signedIn = true } = {}) {
         parts.account = body.account ? find("accounts", body.account) : firstAccount();
         const change = body.type === "deposit" ? body.amount : -body.amount;
         if (change < 0 && -change > parts.account.balance) fail(`На счёте «${parts.account.name}» недостаточно денег`);
-        if (change < 0) purpose = checkEnvelopeDebit(parts.envelope, -change, body.purpose_deposit);
+        if (change < 0) purpose = checkEnvelopeDebit(parts.envelope, -change, body.purpose_deposit, body.reserve);
         move(parts.envelope, change, "В конверте");
         move(parts.account, change, "На счёте");
       }
@@ -342,6 +389,7 @@ export function createDemoApi({ signedIn = true } = {}) {
         ...source.fields,
         ...(purposeName || purpose ? { purpose_name: purpose?.name || purposeName } : {}),
         ...(purpose ? { purpose_deposit: purpose.id } : {}),
+        ...(body.reserve ? { reserve: body.reserve } : {}),
         ...(body.payday_actual ? { payday_deposit: true } : {}),
         ...(parts.envelope ? { envelope: parts.envelope.id, envelope_name: parts.envelope.name } : {}),
         ...(parts.toEnvelope ? { to_envelope: parts.toEnvelope.id, to_envelope_name: parts.toEnvelope.name } : {}),

@@ -6,7 +6,7 @@
 const PASSWORD_ALPHABET = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const INVITE_HOURS = 72;
 const IMPORT_FORMAT = "semeyny-byudzhet/pocketbase-import@1";
-const BUDGET_COLLECTIONS = ["expenses", "envelopes", "goals", "workday_overrides"];
+const BUDGET_COLLECTIONS = ["expenses", "envelope_groups", "envelopes", "goals", "workday_overrides"];
 
 function normalizeUsername(value) {
   return String(value || "").trim().toLowerCase();
@@ -285,23 +285,197 @@ function envelopePurposes(app, envelope) {
   return purposes;
 }
 
-function moveEnvelopeMoney(app, envelope, change, refusal = envelopeShort, purposeId = "") {
+const jsonField = (record, name) => JSON.parse(record.getString(name) || "null");
+
+// Remaining amounts after purchases and transfers out of each plan item.
+function reserveItems(app, envelope) {
+  const plan = jsonField(envelope, "reserve_plan");
+  if (!plan) return [];
+  const spent = new Map();
+  app.findRecordsByFilter("operations", "envelope = {:id} && (type = 'purchase' || type = 'transfer') && reserve != ''", "", 0, 0, { id: envelope.id })
+    .forEach((entry) => {
+      const id = entry.getString("reserve");
+      spent.set(id, round2((spent.get(id) || 0) + entry.getFloat("amount")));
+    });
+  return plan.items.map(({ id, name, amount }) => {
+    const used = spent.get(id) || 0;
+    return { id, name, spent: used, amount: Math.max(0, round2(amount - used)) };
+  });
+}
+
+const sumAmounts = (items) => round2(items.reduce((sum, item) => sum + item.amount, 0));
+
+// Money of an envelope that no named deposit holds.
+function unassignedMoney(app, envelope) {
+  return round2(envelope.getFloat("balance") - sumAmounts([...envelopePurposes(app, envelope).values()]));
+}
+
+// Money leaves an envelope from a named deposit (`purposeId`), from an item of its
+// plan (`reserveId`) or from what neither of them holds.
+function moveEnvelopeMoney(app, envelope, change, refusal = envelopeShort, { purposeId = "", reserveId = "" } = {}) {
   let purpose;
   if (change < 0) {
-    const purposes = envelopePurposes(app, envelope);
+    const notEnough = "На это назначение отложено меньше указанной суммы";
     if (purposeId) {
-      purpose = purposes.get(purposeId);
-      if (!purpose || purpose.amount < -change) throw new BadRequestError("На это назначение отложено меньше указанной суммы");
+      purpose = envelopePurposes(app, envelope).get(purposeId);
+      if (!purpose || purpose.amount < -change) throw new BadRequestError(notEnough);
     } else {
-      let reserved = 0;
-      for (const entry of purposes.values()) reserved += entry.amount;
-      if (reserved > 0 && -change > round2(envelope.getFloat("balance") - reserved)) {
-        throw new BadRequestError(`В «${envelope.getString("name")}» без назначения ${rubles(envelope.getFloat("balance") - reserved)}`);
+      const items = reserveItems(app, envelope);
+      const unassigned = unassignedMoney(app, envelope);
+      const free = round2(unassigned - sumAmounts(items));
+      if (reserveId) {
+        const item = items.find((entry) => entry.id === reserveId);
+        if (!item || item.amount < -change) throw new BadRequestError(notEnough);
+        if (free < 0) throw new BadRequestError(`В «${envelope.getString("name")}» не хватает денег на все назначения. Сначала измените их суммы`);
+      } else if (free !== envelope.getFloat("balance") && -change > free) {
+        throw new BadRequestError(`В «${envelope.getString("name")}» без назначения ${rubles(Math.max(0, free))}`);
       }
     }
   }
   moveMoney(app, envelope, change, refusal);
   return purpose;
+}
+
+function inTransaction(app, task) {
+  let result;
+  app.runInTransaction((txApp) => { result = task(txApp); });
+  return result;
+}
+
+function cleanReserves(items) {
+  if (!Array.isArray(items) || items.length > 80) throw new BadRequestError("Можно указать до 80 назначений");
+  const ids = new Set();
+  return items.map((item) => {
+    const id = String(item?.id || "");
+    const name = typeof item?.name === "string" ? item.name.trim() : "";
+    const amount = item?.amount;
+    if (!name || name.length > 120 || !Number.isFinite(amount) || amount < 0 || amount > 100000000) {
+      throw new BadRequestError("Укажите название и сумму для каждого назначения");
+    }
+    if (!/^[a-zA-Z0-9-]{1,60}$/.test(id) || ids.has(id)) throw new BadRequestError("Проверьте список назначений");
+    ids.add(id);
+    return { id, name, amount: round2(amount) };
+  });
+}
+
+// Splits the unassigned money of an envelope between things to pay for. `items` say how
+// much is left for each; `expected` is the plan the person was looking at, so an edit
+// never overwrites a plan or a purchase made on another device meanwhile.
+function saveEnvelopeReserves(app, auth, id, { items, on_home, expected }) {
+  const rows = cleanReserves(items);
+  return inTransaction(app, (txApp) => {
+    const envelope = ownEnvelope(txApp, auth, id);
+    if (envelope.getBool("archived")) throw new BadRequestError("Конверт в архиве");
+    const plan = jsonField(envelope, "reserve_plan");
+    const current = reserveItems(txApp, envelope);
+    const snapshot = (onHome, list) => JSON.stringify([Boolean(onHome), list.map((item) => [item.id, item.name, item.amount])]);
+    const seen = expected ? snapshot(expected.on_home, expected.items || []) : "";
+    if (seen !== (plan ? snapshot(plan.on_home, current) : "")) throw new BadRequestError("Назначения изменились. Откройте их заново");
+    if (sumAmounts(rows) > unassignedMoney(txApp, envelope)) throw new BadRequestError("Сумма назначений больше остатка в конверте");
+    const spent = Object.fromEntries(current.map((item) => [item.id, item.spent]));
+    envelope.set("reserve_plan", rows.length || on_home ? {
+      on_home: Boolean(on_home),
+      items: rows.map((row) => ({ ...row, amount: round2(row.amount + (spent[row.id] || 0)) }))
+    } : null);
+    envelope.set("account_only", null);
+    txApp.save(envelope);
+    return envelope;
+  });
+}
+
+function groupsOf(app, household) {
+  return app.findRecordsByFilter("envelope_groups", "household = {:household}", "created", 0, 0, { household });
+}
+
+const groupMembers = (group) => Array.from(group.getStringSlice("members"));
+
+// Several envelopes shown as one. An envelope belongs to one group at most.
+function putEnvelopeGroup(txApp, auth, id, body) {
+  const household = auth.getString("household");
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  const members = [...new Set(Array.isArray(body.members) ? body.members.map(String) : [])];
+  if (!name || name.length > 120) throw new BadRequestError("Укажите название конверта");
+  if (!members.length || members.length > 200) throw new BadRequestError("Выберите конверты, которые станут статьями");
+  const group = id
+    ? ownRecord(txApp, auth, "envelope_groups", id, "Эти конверты уже разъединили")
+    : new Record(txApp.findCollectionByNameOrId("envelope_groups"));
+  if (id && group.getString("updated") !== body.updated) throw new BadRequestError("Состав конверта изменился. Откройте его заново");
+  const envelopes = members.map((member) => ownEnvelope(txApp, auth, member));
+  if (groupsOf(txApp, household).some((other) => other.id !== id && groupMembers(other).some((member) => members.includes(member)))) {
+    throw new BadRequestError("Одна из статей уже входит в другой конверт");
+  }
+  envelopes.filter((envelope) => jsonField(envelope, "account_only")).forEach((envelope) => {
+    envelope.set("account_only", null);
+    txApp.save(envelope);
+  });
+  group.set("household", household);
+  group.set("name", name);
+  group.set("category", String(body.category || ""));
+  group.set("members", members);
+  txApp.save(group);
+  return group;
+}
+
+const saveEnvelopeGroup = (app, auth, id, body) => inTransaction(app, (txApp) => putEnvelopeGroup(txApp, auth, id, body));
+
+// Leaves an envelope out of the list: its money is then seen only on the accounts.
+// `name` and `amount` are what the person saw when they decided so.
+function putAccountOnly(txApp, auth, id, { enabled, name, amount }) {
+  const envelope = ownEnvelope(txApp, auth, id);
+  if (enabled) {
+    const balance = envelope.getFloat("balance");
+    const plain = !envelope.getBool("archived") && balance > 0 && balance === amount && envelope.getString("name") === name
+      && !jsonField(envelope, "reserve_plan") && unassignedMoney(txApp, envelope) === balance
+      && !groupsOf(txApp, auth.getString("household")).some((group) => groupMembers(group).includes(envelope.id));
+    if (!plain) throw new BadRequestError("Конверт изменился. Проверьте его остаток и назначения");
+  }
+  envelope.set("account_only", enabled ? { name, amount } : null);
+  txApp.save(envelope);
+  return envelope;
+}
+
+const setEnvelopeAccountOnly = (app, auth, id, body) => inTransaction(app, (txApp) => putAccountOnly(txApp, auth, id, body));
+
+// Takes over what one browser kept before these settings were shared. Whatever the
+// family has already arranged stays as it is: such entries are skipped, not replaced.
+function importEnvelopeSettings(app, auth, body) {
+  const list = (value) => (Array.isArray(value) ? value.slice(0, 200) : []);
+  const counts = { groups: 0, reserves: 0, account_only: 0, skipped: 0 };
+  app.runInTransaction((txApp) => {
+    // Every check comes before the first write, so a skipped entry leaves nothing behind.
+    const each = (key, entries, take) => list(entries).forEach((entry) => {
+      try {
+        take(entry);
+        counts[key] += 1;
+      } catch (err) {
+        if (!(err instanceof BadRequestError || err instanceof NotFoundError)) throw err;
+        counts.skipped += 1;
+      }
+    });
+    each("reserves", body.reserves, ({ id, items, on_home }) => {
+      const rows = cleanReserves(items);
+      const envelope = ownEnvelope(txApp, auth, id);
+      if (envelope.getBool("archived") || jsonField(envelope, "reserve_plan")) throw new BadRequestError("Назначения уже есть");
+      rows.forEach((row, index) => list(items[index].purchases).forEach((purchase) => {
+        const [operation] = txApp.findRecordsByFilter("operations",
+          "id = {:id} && envelope = {:envelope} && (type = 'purchase' || type = 'transfer') && purpose_deposit = '' && reserve = ''", "", 1, 0,
+          { id: String(purchase), envelope: envelope.id });
+        if (!operation) return;
+        operation.set("reserve", row.id);
+        txApp.save(operation);
+      }));
+      envelope.set("reserve_plan", { on_home: Boolean(on_home), items: rows });
+      txApp.save(envelope);
+    });
+    const categories = categoryIds(txApp);
+    each("groups", body.groups, ({ name, category, members }) => {
+      putEnvelopeGroup(txApp, auth, "", { name, members, category: categories[category] || categories.other });
+    });
+    each("account_only", body.account_only, ({ id, name, amount }) => {
+      putAccountOnly(txApp, auth, id, { enabled: true, name, amount });
+    });
+  });
+  return counts;
 }
 
 const OPERATION_NAMES = { purchase: "Покупка", deposit: "Пополнение", transfer: "Перевод", account_transfer: "Перевод между счетами" };
@@ -330,7 +504,9 @@ function recordOperation(app, auth, body) {
   const name = String(body.name || "").trim().slice(0, 200);
   const purposeName = String(body.purpose_name || "").trim().slice(0, 120);
   const purposeDeposit = String(body.purpose_deposit || "");
-  if ((purposeName && type !== "deposit") || (purposeDeposit && type !== "purchase" && type !== "transfer")) {
+  const reserve = String(body.reserve || "");
+  if ((purposeName && type !== "deposit") || (purposeDeposit && reserve) ||
+      ((purposeDeposit || reserve) && type !== "purchase" && type !== "transfer")) {
     throw new BadRequestError("Проверьте назначение операции");
   }
   const incomeId = String(body.other_income || "");
@@ -346,6 +522,7 @@ function recordOperation(app, auth, body) {
       operation.set("payday_actual", source.payday.id);
       operation.set("payday_deposit", true);
     }
+    const allocation = { purposeId: purposeDeposit, reserveId: reserve };
     let purpose;
     if (type === "account_transfer") {
       parts.account = ownAccount(txApp, auth, body.account);
@@ -357,15 +534,16 @@ function recordOperation(app, auth, body) {
       parts.envelope = ownEnvelope(txApp, auth, body.envelope);
       parts.toEnvelope = ownEnvelope(txApp, auth, body.to_envelope);
       if (parts.toEnvelope.id === parts.envelope.id) throw new BadRequestError("Выберите другой конверт, куда переводить");
-      purpose = moveEnvelopeMoney(txApp, parts.envelope, -amount, envelopeShort, purposeDeposit);
+      purpose = moveEnvelopeMoney(txApp, parts.envelope, -amount, envelopeShort, allocation);
       moveMoney(txApp, parts.toEnvelope, amount);
     } else {
       parts.envelope = ownEnvelope(txApp, auth, body.envelope);
       parts.account = chosenAccount(txApp, auth, body.account);
       const change = type === "deposit" ? amount : -amount;
-      purpose = moveEnvelopeMoney(txApp, parts.envelope, change, envelopeShort, purposeDeposit);
+      purpose = moveEnvelopeMoney(txApp, parts.envelope, change, envelopeShort, allocation);
       moveMoney(txApp, parts.account, change, accountShort);
     }
+    if (reserve) operation.set("reserve", reserve);
     if (purpose) operation.set("purpose_deposit", purposeDeposit);
     if (purpose || purposeName) operation.set("purpose_name", purpose?.name || purposeName);
     if (parts.envelope) {
@@ -425,7 +603,7 @@ function undoOperation(app, auth, id) {
       const deposit = type === "deposit";
       const purposeId = deposit && operation.getString("purpose_name") ? operation.id : "";
       const change = deposit ? -amount : amount;
-      moveEnvelopeMoney(txApp, parts.envelope, change, (title, left) => `Нельзя отменить пополнение: в «${title}» осталось ${left}`, purposeId);
+      moveEnvelopeMoney(txApp, parts.envelope, change, (title, left) => `Нельзя отменить пополнение: в «${title}» осталось ${left}`, { purposeId });
       moveMoney(txApp, parts.account, deposit ? -amount : amount, (title, left) => `Нельзя отменить пополнение: на счёте «${title}» осталось ${left}`);
     }
     txApp.delete(operation);
@@ -936,6 +1114,7 @@ module.exports = {
   formatCode,
   generatePassword,
   importBudget,
+  importEnvelopeSettings,
   joinByInvite,
   moveEnvelope,
   moveGoal,
@@ -944,7 +1123,10 @@ module.exports = {
   recordOperation,
   refuseDeleteWithHistory,
   saveAccountBreakdown,
+  saveEnvelopeGroup,
+  saveEnvelopeReserves,
   savePaydayActual,
+  setEnvelopeAccountOnly,
   setEnvelopeBalance,
   singleHousehold,
   undoOperation,

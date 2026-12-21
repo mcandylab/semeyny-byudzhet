@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createDemoApi } from "../app/utils/family-demo.js";
 import { groupEnvelopeRows, envelopeOptions } from "../app/utils/envelope-groups.js";
 
 const group = { id: "group-pets", name: "Питомцы", category: "pets", members: ["a", "b", "c", "d", "e", "f"] };
@@ -54,4 +55,17 @@ test("missing articles and duplicate references do not inflate a partial account
   assert.equal(rows[0].amount, 50.19);
   assert.equal(rows[0].articles.length, 2);
   assert.deepEqual(groupEnvelopeRows([initial[0]], [group]), [initial[0]]);
+});
+
+test("an envelope joins one group, and a group changed by somebody else is not overwritten", async () => {
+  const api = createDemoApi();
+  const [a, b, c] = api.snapshot().envelopes.map(item => item.id);
+  const saved = await api.saveEnvelopeGroup(undefined, { name: "Планы", category: "", members: [a, b] });
+  await assert.rejects(api.saveEnvelopeGroup(undefined, { name: "Ещё", category: "", members: [b, c] }), /уже входит/);
+  await assert.rejects(api.saveEnvelopeGroup(saved.id, { ...saved, updated: "earlier" }), /изменился/);
+  const edited = await api.saveEnvelopeGroup(saved.id, { ...saved, members: [a, b, c] });
+  assert.equal(edited.id, saved.id);
+  assert.deepEqual(api.snapshot().envelope_groups.map(item => item.members), [[a, b, c]]);
+  await api.remove("envelope_groups", saved.id);
+  assert.equal(api.snapshot().envelope_groups.length, 0);
 });

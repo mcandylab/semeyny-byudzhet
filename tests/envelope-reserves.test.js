@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { freeBalanceEnvelope, reserveBreakdown, validReservePlan } from "../app/utils/envelope-reserves.js";
-import { createDemoApi } from "../app/utils/family-demo.js";
 import { activeEnvelopePurposes } from "../app/utils/envelope-purposes.js";
+import { createDemoApi } from "../app/utils/family-demo.js";
+import { dateKey } from "../app/utils/budget.js";
+import { freeBalanceEnvelope, reserveBreakdown, reserveSnapshot, spentByReserve } from "../app/utils/envelope-reserves.js";
 
-const plan = { id: "a", onHome: true, items: [1500, 800, 75].map((amount, i) => ({
-  id: "r" + i, name: "Статья " + i, amount, purchases: []
-})) };
+const plan = { on_home: true, items: [1500, 800, 75].map((amount, i) => ({ id: "r" + i, name: "Статья " + i, amount })) };
 const balance = (amount, other = 0) => ({ id: "a", name: "Накопления", amount, unassigned: amount - other });
 const split = amount => reserveBreakdown(balance(amount), plan, new Map());
 
@@ -27,7 +26,6 @@ test("the overview points to the independent envelope even at zero, never a rese
 });
 
 test("the free amount is part of the balance and changes once on a deposit, transfer or purchase", () => {
-  assert.ok(validReservePlan(plan));
   const view = split(6000);
   assert.equal(view.minimum, 2375);
   assert.equal(view.free, 3625);
@@ -48,37 +46,69 @@ test("existing PocketBase reserves stay separate even when editing the free amou
 });
 
 test("a targeted purchase and its undo change just that purpose, leaving free money intact", () => {
-  const saved = structuredClone(plan);
-  saved.items[0].purchases = ["purchase"];
-  const ops = new Map([["purchase", { type: "purchase", envelope: "a", amount: 200.01 }]]);
-  const view = reserveBreakdown(balance(5799.99), saved, ops);
+  const copy = structuredClone(plan);
+  const purchase = { type: "purchase", reserve: "r0", amount: 200.01 };
+  const view = reserveBreakdown(balance(5799.99), plan, spentByReserve([purchase, { type: "purchase", amount: 50 }]));
   assert.equal(view.free, 3625);
   assert.equal(view.items[0].amount, 1299.99);
-  assert.equal(saved.items[0].amount, 1500);
-  ops.clear();
-  const undone = reserveBreakdown(balance(6000), saved, ops);
+  assert.equal(view.items[0].spent, 200.01);
+  assert.deepEqual(plan, copy);
+  const undone = reserveBreakdown(balance(6000), plan, spentByReserve([]));
   assert.equal(undone.items[0].amount, 1500);
   assert.equal(undone.free, 3625);
 });
 
-test("invalid preferences cannot be treated as money", () => {
-  assert.equal(validReservePlan(null), false);
-  assert.equal(validReservePlan({ id: "a", items: [{ ...plan.items[0], amount: -1 }] }), false);
-  assert.equal(validReservePlan({ id: "a", items: [{ ...plan.items[0], purchases: null }] }), false);
+test("a purchase from a plan spends only its item, and an edit made over it is refused", async () => {
+  const api = createDemoApi();
+  const envelope = api.snapshot().envelopes.find(record => record.name === "Отпуск");
+  const items = [{ id: "tickets", name: "Билеты", amount: 1000.5 }, { id: "hotel", name: "Отель", amount: 5000 }];
+  const saved = await api.saveEnvelopeReserves(envelope.id, { items, on_home: true, expected: null });
+  assert.equal(saved.balance, envelope.balance);
+  const view = () => {
+    const { envelopes, operations } = api.snapshot();
+    const record = envelopes.find(item => item.id === envelope.id);
+    return reserveBreakdown({ ...record, amount: record.balance, unassigned: record.balance }, record.reserve_plan, spentByReserve(operations));
+  };
+  const opened = reserveSnapshot(view());
+  const buy = (amount, reserve) => api.recordOperation({ type: "purchase", envelope: envelope.id, amount, reserve, date: dateKey(new Date()) });
+
+  await assert.rejects(buy(1000.51, "tickets"), /отложено меньше/);
+  await assert.rejects(buy(view().free + 0.01), /без назначения/);
+  const { operation } = await buy(400.25, "tickets");
+  assert.deepEqual(view().items.map(item => item.amount), [600.25, 5000]);
+  assert.equal(view().free, envelope.balance - 6000.5);
+
+  await assert.rejects(api.saveEnvelopeReserves(envelope.id, { items, on_home: true, expected: opened }), /изменились/);
+  // What is left is edited, what is spent stays spent.
+  await api.saveEnvelopeReserves(envelope.id, { items: [{ ...items[0], amount: 100 }], on_home: false, expected: reserveSnapshot(view()) });
+  assert.deepEqual(view().items.map(item => [item.amount, item.spent]), [[100, 400.25]]);
+  await api.undoOperation(operation.id);
+  assert.equal(view().items[0].amount, 500.25);
 });
 
-test("only the linked outgoing transfer reduces a local reserve, and undo restores it", () => {
-  const saved = structuredClone(plan);
-  saved.items[1].purchases = ["move", "other"];
-  const ops = new Map([
-    ["move", { type: "transfer", envelope: "a", to_envelope: "b", amount: 70.01 }],
-    ["other", { type: "transfer", envelope: "b", to_envelope: "a", amount: 100 }]
-  ]);
-  const view = reserveBreakdown(balance(5929.99), saved, ops);
-  assert.equal(view.free, 3625);
-  assert.equal(view.items[1].amount, 729.99);
-  ops.delete("move");
-  assert.equal(reserveBreakdown(balance(6000), saved, ops).items[1].amount, 800);
+test("a transfer out of a shared plan affects only the chosen item, and undo restores it", async () => {
+  const api = createDemoApi();
+  const before = api.snapshot();
+  const source = before.envelopes.find(row => row.name === "Отпуск");
+  const target = before.envelopes.find(row => row.id !== source.id);
+  const items = [{ id: "tickets", name: "Билеты", amount: 100 }, { id: "hotel", name: "Отель", amount: 500 }];
+  const saved = await api.saveEnvelopeReserves(source.id, { items, on_home: false, expected: null });
+  const view = () => {
+    const { envelopes, operations } = api.snapshot();
+    const { balance } = envelopes.find(row => row.id === source.id);
+    return reserveBreakdown({ amount: balance, unassigned: balance }, saved.reserve_plan, spentByReserve(operations));
+  };
+  const original = view();
+  const body = { type: "transfer", envelope: source.id, to_envelope: target.id, reserve: "tickets",
+    amount: 70.01, date: dateKey(new Date()) };
+  await assert.rejects(api.recordOperation({ ...body, purpose_deposit: "another" }));
+  const { operation } = await api.recordOperation(body);
+  assert.deepEqual(view().items.map(row => row.amount), [29.99, 500]);
+  assert.equal(view().free, original.free);
+  assert.deepEqual(api.snapshot().accounts, before.accounts);
+  await assert.rejects(api.recordOperation({ ...body, amount: 30 }), /отложено меньше/);
+  await api.undoOperation(operation.id);
+  assert.deepEqual(view(), original);
 });
 
 test("a transfer from a named deposit leaves accounts unchanged and respects its remaining balance", async () => {

@@ -31,8 +31,9 @@ MCP_SUM="$(shasum -a 256 mcp/dist/server.mjs | cut -c1-16)"
 echo "MCP $MCP_SUM"
 
 kube apply -f deploy/k8s/00-namespace.yaml
-kube -n money create configmap money-app --from-file=bundle.tgz="$TMP/bundle.tgz" --dry-run=client -o yaml | kube apply -f -
-# Server-side apply: the bundle is larger than the annotation that client-side apply keeps.
+# Server-side apply: the bundles are larger than the annotation that client-side apply keeps.
+kube -n money create configmap money-app --from-file=bundle.tgz="$TMP/bundle.tgz" --dry-run=client -o yaml \
+  | kube apply --server-side --force-conflicts --field-manager=deploy-k8s -f -
 kube -n money create configmap money-mcp --from-file=server.mjs=mcp/dist/server.mjs --dry-run=client -o yaml \
   | kube apply --server-side --force-conflicts --field-manager=deploy-k8s -f -
 kube apply -f deploy/k8s/

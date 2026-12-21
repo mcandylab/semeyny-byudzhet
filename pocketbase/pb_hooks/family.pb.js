@@ -70,6 +70,34 @@ routerAdd("PUT", "/api/family/accounts/{id}/breakdown", (e) => {
   return e.json(200, family.saveAccountBreakdown(e.app, e.auth, e.request.pathValue("id"), e.requestInfo().body || {}));
 }, $apis.requireAuth("users"), $apis.bodyLimit(64 * 1024));
 
+// How envelopes are arranged on every screen of the family: groups, what their money is
+// set aside for, envelopes left out of the list. None of it changes a balance
+// (pb_migrations/1795806020_envelope_settings.js).
+routerAdd("POST", "/api/family/envelope-groups", (e) => {
+  const family = require(`${__hooks}/family_lib.js`);
+  return e.json(201, family.saveEnvelopeGroup(e.app, e.auth, "", e.requestInfo().body || {}));
+}, $apis.requireAuth("users"), $apis.bodyLimit(16 * 1024));
+
+routerAdd("PATCH", "/api/family/envelope-groups/{id}", (e) => {
+  const family = require(`${__hooks}/family_lib.js`);
+  return e.json(200, family.saveEnvelopeGroup(e.app, e.auth, e.request.pathValue("id"), e.requestInfo().body || {}));
+}, $apis.requireAuth("users"), $apis.bodyLimit(16 * 1024));
+
+routerAdd("PUT", "/api/family/envelopes/{id}/reserves", (e) => {
+  const family = require(`${__hooks}/family_lib.js`);
+  return e.json(200, family.saveEnvelopeReserves(e.app, e.auth, e.request.pathValue("id"), e.requestInfo().body || {}));
+}, $apis.requireAuth("users"), $apis.bodyLimit(64 * 1024));
+
+routerAdd("PUT", "/api/family/envelopes/{id}/account-only", (e) => {
+  const family = require(`${__hooks}/family_lib.js`);
+  return e.json(200, family.setEnvelopeAccountOnly(e.app, e.auth, e.request.pathValue("id"), e.requestInfo().body || {}));
+}, $apis.requireAuth("users"), $apis.bodyLimit(16 * 1024));
+
+routerAdd("POST", "/api/family/envelope-settings/import", (e) => {
+  const family = require(`${__hooks}/family_lib.js`);
+  return e.json(200, family.importEnvelopeSettings(e.app, e.auth, e.requestInfo().body || {}));
+}, $apis.requireAuth("users"), $apis.bodyLimit(512 * 1024));
+
 // Operations keep their envelope and account: those with history are archived, not deleted.
 onRecordDelete((e) => {
   const family = require(`${__hooks}/family_lib.js`);

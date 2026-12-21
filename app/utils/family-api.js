@@ -6,7 +6,7 @@ import PocketBase from "pocketbase";
 
 export const COLLECTIONS = [
   "households", "users", "categories", "expenses", "expense_payments",
-  "envelopes", "accounts", "operations", "goals", "workday_overrides",
+  "envelopes", "envelope_groups", "accounts", "operations", "goals", "workday_overrides",
   "payday_actuals", "other_income", "income_goal_contributions", "payday_goal_contributions", "invites"
 ];
 // Categories are fixed by the schema; everything else can change on another device.
@@ -44,11 +44,18 @@ export function createPocketbaseApi(baseUrl) {
     },
 
     async load(user) {
-      const lists = await Promise.all(COLLECTIONS.map(name => (
-        name === "invites" && user.role !== "owner" ? [] : pb.collection(name).getFullList({ batch: 500 })
-      )));
-      const data = Object.fromEntries(COLLECTIONS.map((name, index) => [name, lists[index]]));
-      // A local frontend can be connected to a server that has yet to get this migration.
+      // A local frontend can be connected to a server that has yet to get the latest migrations.
+      let envelopeSettingsAvailable = true;
+      const lists = await Promise.all(COLLECTIONS.map((name) => {
+        if (name === "invites" && user.role !== "owner") return [];
+        const list = pb.collection(name).getFullList({ batch: 500 });
+        return name !== "envelope_groups" ? list : list.catch((error) => {
+          if (error.status !== 404) throw error;
+          envelopeSettingsAvailable = false;
+          return [];
+        });
+      }));
+      const data = { ...Object.fromEntries(COLLECTIONS.map((name, index) => [name, lists[index]])), envelopeSettingsAvailable };
       if (data.operations.length) {
         data.envelopePurposesAvailable = Object.hasOwn(data.operations[0], "purpose_name");
       } else {
@@ -72,6 +79,13 @@ export function createPocketbaseApi(baseUrl) {
     undoOperation: id => pb.send(`/api/family/operations/${encodeURIComponent(id)}`, { method: "DELETE" }),
     // A balance typed by hand: the difference comes from an account or goes back to it.
     setEnvelopeBalance: (id, body) => pb.send(`/api/family/envelopes/${encodeURIComponent(id)}/balance`, { method: "POST", body }),
+    // How envelopes are arranged for the whole family; balances stay as they are.
+    saveEnvelopeGroup: (id, body) => pb.send(
+      `/api/family/envelope-groups${id ? `/${encodeURIComponent(id)}` : ""}`, { method: id ? "PATCH" : "POST", body }
+    ),
+    saveEnvelopeReserves: (id, body) => pb.send(`/api/family/envelopes/${encodeURIComponent(id)}/reserves`, { method: "PUT", body }),
+    setEnvelopeAccountOnly: (id, body) => pb.send(`/api/family/envelopes/${encodeURIComponent(id)}/account-only`, { method: "PUT", body }),
+    importEnvelopeSettings: body => pb.send("/api/family/envelope-settings/import", { method: "POST", body }),
     saveAccountBreakdown: (id, body) => pb.send(`/api/family/accounts/${encodeURIComponent(id)}/breakdown`, { method: "PUT", body }),
     savePaydayActual: body => pb.send("/api/family/payday-actual", { method: "PUT", body }),
     updateOtherIncome: (id, body) => pb.send(`/api/family/other-income/${encodeURIComponent(id)}`, { method: "PATCH", body }),
