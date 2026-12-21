@@ -65,6 +65,11 @@ routerAdd("POST", "/api/family/envelopes/{id}/balance", (e) => {
   return e.json(200, family.setEnvelopeBalance(e.app, e.auth, e.request.pathValue("id"), e.requestInfo().body || {}));
 }, $apis.requireAuth("users"), $apis.bodyLimit(16 * 1024));
 
+routerAdd("PUT", "/api/family/accounts/{id}/breakdown", (e) => {
+  const family = require(`${__hooks}/family_lib.js`);
+  return e.json(200, family.saveAccountBreakdown(e.app, e.auth, e.request.pathValue("id"), e.requestInfo().body || {}));
+}, $apis.requireAuth("users"), $apis.bodyLimit(64 * 1024));
+
 // Operations keep their envelope and account: those with history are archived, not deleted.
 onRecordDelete((e) => {
   const family = require(`${__hooks}/family_lib.js`);

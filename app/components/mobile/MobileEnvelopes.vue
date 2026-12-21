@@ -1,5 +1,6 @@
 <script setup>
 import { fmt, monthInfo, plural } from "~/utils/family";
+import { envelopeAccountSplits } from "~/utils/account-breakdown";
 
 const emit = defineEmits(["go", "open"]);
 
@@ -11,8 +12,20 @@ const busy = ref("");
 const limit = ref(PAGE);
 const showArchive = ref(false);
 const { listEvents, rowProps, triggerProps, blocksClick } = useListReorder(budget.moveEnvelope);
-const envelopes = computed(() => [...budget.envelopes].sort((a, b) => Number(a.amount === 0) - Number(b.amount === 0)));
-const share = item => (item.amount && budget.calc.balances ? Math.max(1, Math.round(item.amount / budget.calc.balances * 100)) : 0);
+const envelopes = computed(() => budget.envelopeRows.map(item => {
+  const plan = budget.reserves[item.id];
+  if (!plan) return item;
+  const purposes = [...item.purposes, ...plan.items.map(row => ({ ...row, local: true }))];
+  return { ...item, plan, purposes };
+}).sort((a, b) => Number(a.amount === 0) - Number(b.amount === 0)));
+const collapsed = ref(new Set());
+const accountSplits = computed(() => envelopeAccountSplits(budget.accounts, budget.envelopes, budget.accountBreakdowns));
+function shortAccountName(account) {
+  const short = account.name.replace(/,\s*семейный сч[её]т$/iu, "").replace(/ Алены$/u, " Алёны");
+  return budget.accounts.some(other => other.id !== account.id && (other.name === account.name || other.name === short))
+    ? account.label : short;
+}
+const share = item => (item.amount && budget.envelopeTotal ? Math.max(1, Math.round(item.amount / budget.envelopeTotal * 100)) : 0);
 const actions = [
   { type: "purchase", label: "Покупка", icon: "minus" },
   { type: "deposit", label: "Пополнение", icon: "plus" },
@@ -20,8 +33,14 @@ const actions = [
 ];
 const canTransfer = computed(() => budget.envelopes.length > 1 || budget.accounts.length > 1);
 
-function openEnvelope(event, id) {
-  if (!blocksClick(event)) emit("open", "operation", { envelope: id });
+function openEnvelope(event, item) {
+  if (blocksClick(event)) return;
+  if (item.id === budget.freeEnvelope?.id && !item.plan) {
+    return emit("open", "envelope-article", { id: item.id, standalone: true });
+  }
+  if (!item.articles && !item.plan) return emit("open", "operation", { envelope: item.id });
+  if (collapsed.value.has(item.id)) collapsed.value.delete(item.id);
+  else collapsed.value.add(item.id);
 }
 
 // The newest operations first, a page at a time, still grouped by day.
@@ -72,19 +91,21 @@ async function undo(item) {
 <template>
   <div class="m-page">
     <section class="m-panel">
-      <p class="m-label">Сейчас <b>отложено</b></p>
-      <p class="m-display"><MobileMoney :value="budget.calc.balances" /></p>
+      <p v-if="budget.accountOnly.length" class="m-label">Сейчас в <b>конвертах</b></p>
+      <p v-else class="m-label">Сейчас <b>отложено</b></p>
+      <p class="m-display"><MobileMoney :value="budget.envelopeTotal" /></p>
       <div class="m-chips-row">
         <span v-if="budget.monthFlow" class="m-chip m-chip--sm" :class="budget.monthFlow > 0 ? 'm-chip--green' : 'm-chip--warn'">
           <MobileIcon name="trend" :size="14" />{{ budget.monthFlow > 0 ? '+' : '−' }}{{ fmt(budget.monthFlow) }} ₽ в {{ month.prepositional }}
         </span>
-        <span class="m-chip m-chip--sm">{{ plural(budget.envelopes.length, ['конверт', 'конверта', 'конвертов']) }}</span>
+        <span class="m-chip m-chip--sm">{{ plural(envelopes.length, ['конверт', 'конверта', 'конвертов']) }}</span>
       </div>
-      <p class="m-panel-hint">Это уже имеющиеся деньги. Они не прибавляются к свободному остатку от будущей зарплаты.</p>
+      <p v-if="budget.accountOnly.length" class="m-panel-hint">Здесь учтены только конверты из списка. Все деньги на картах и счетах видны в обзоре.</p>
+      <p v-else class="m-panel-hint">Это уже имеющиеся деньги. Они не прибавляются к свободному остатку от будущей зарплаты.</p>
     </section>
 
     <div class="m-bar m-bar--lg m-mt" aria-hidden="true">
-      <i v-for="item in budget.envelopes" :key="item.id" :style="{ flexGrow: item.amount, background: item.color }" />
+      <i v-for="item in envelopes" :key="item.id" :style="{ flexGrow: item.amount, background: item.color }" />
     </div>
 
     <div class="m-overview-actions" role="group" aria-label="Новая операция">
@@ -114,25 +135,85 @@ async function undo(item) {
         v-for="item in envelopes"
         :key="item.id"
         class="m-envelope-row"
-        v-bind="rowProps(item.id, String(item.amount === 0))"
+        v-bind="rowProps(item.anchorId || item.id, String(item.amount === 0))"
       >
         <button
           type="button"
           class="m-envelope-row-main"
-          :aria-label="`Операция с конвертом «${item.name}», остаток ${fmt(item.amount)} ₽`"
+          :aria-label="item.articles || item.plan ? `Конверт «${item.name}», остаток ${fmt(item.amount)} ₽` : `Операция с конвертом «${item.name}», остаток ${fmt(item.amount)} ₽`"
+          :aria-expanded="item.articles || item.plan ? !collapsed.has(item.id) : undefined"
           v-bind="triggerProps"
-          @click="openEnvelope($event, item.id)"
+          @click="openEnvelope($event, item)"
         >
           <span class="m-row-icon m-row-icon--sm m-envelope-row-icon" :style="{ '--c': item.color }"><MobileIcon :name="item.icon" :size="20" /></span>
           <span class="m-row-main">
             <span class="m-row-title">{{ item.name }}</span>
-            <span v-if="share(item)" class="m-row-meta">{{ share(item) }}% от отложенного</span>
+            <span v-if="item.articles || item.plan" class="m-row-meta">
+              {{ item.articles ? plural(item.articles.length, ['статья', 'статьи', 'статей']) : plural(item.purposes.length, ['назначение', 'назначения', 'назначений']) }}
+              <MobileIcon :name="collapsed.has(item.id) ? 'chevron-down' : 'chevron-up'" :size="14" />
+            </span>
+            <span v-else-if="share(item)" class="m-row-meta">{{ share(item) }}% от отложенного</span>
           </span>
           <span class="m-row-amount"><MobileMoney :value="item.amount" /></span>
         </button>
-        <button class="m-envelope-row-edit" type="button" :aria-label="`Настроить конверт «${item.name}»`" @click="$emit('open', 'envelope', item)">
+        <button class="m-envelope-row-edit" type="button" :aria-label="`Настроить конверт «${item.name}»`" @click="$emit('open', item.articles ? 'envelope-group' : 'envelope', item)">
           <MobileIcon name="dots" :size="20" />
         </button>
+        <ul v-if="accountSplits[item.id]" class="m-list m-envelope-accounts" :aria-label="`Где лежат деньги конверта «${item.name}»`">
+          <li v-for="{ account, amount } in accountSplits[item.id]" :key="account.id">
+            <MobileIcon :name="account.icon" :size="16" :style="{ color: account.color }" />
+            <span :title="account.label">{{ shortAccountName(account) }}</span>
+            <MobileMoney :value="amount" />
+          </li>
+        </ul>
+        <div v-if="item.articles" v-show="!collapsed.has(item.id)" class="m-envelope-articles">
+          <ul class="m-list" :aria-label="`Статьи конверта «${item.name}»`">
+            <li v-for="article in item.articles" :key="article.id">
+              <button class="m-envelope-article" type="button" :aria-label="`${article.name}, остаток ${fmt(article.amount)} ₽`"
+                @click="$emit('open', 'envelope-article', { id: article.id })">
+                <span>{{ article.name }}</span>
+                <MobileMoney :class="{ 'm-muted': !article.amount }" :value="article.amount" />
+                <MobileIcon name="chevron-right" :size="16" />
+              </button>
+            </li>
+          </ul>
+          <button type="button" class="m-text-btn" @click="$emit('open', 'envelope', { groupId: item.id, isNew: true })">
+            <MobileIcon name="plus" :size="16" />Добавить статью
+          </button>
+        </div>
+        <div v-else-if="item.plan || item.purposes.length" v-show="!collapsed.has(item.id)" :class="item.plan ? 'm-envelope-articles' : 'm-envelope-purposes'">
+          <p v-if="!item.plan" class="m-field-label">На что отложено</p>
+          <ul class="m-list" :aria-label="`На что отложено в «${item.name}»`">
+            <li v-for="purpose in item.purposes" :key="purpose.id">
+              <button
+                type="button"
+                :class="item.plan ? 'm-envelope-article' : 'm-envelope-purpose'"
+                :disabled="purpose.local && (!purpose.amount || !!item.plan.shortage)"
+                @click="$emit('open', 'operation', { type: 'purchase', envelope: item.id, [purpose.local ? 'reserveId' : 'purposeDeposit']: purpose.id })"
+              >
+                <span>{{ purpose.name }}</span>
+                <MobileMoney :value="purpose.amount" />
+                <MobileIcon name="chevron-right" :size="16" />
+              </button>
+            </li>
+            <li v-if="item.plan?.free > 0">
+              <button type="button" class="m-envelope-article m-envelope-free"
+                :aria-label="`Свободный остаток в «${item.name}», ${fmt(item.plan.free)} ₽`"
+                @click="$emit('open', 'envelope-article', { id: item.id, free: true })">
+                <span>Свободный остаток</span>
+                <MobileMoney :value="item.plan.free" />
+                <MobileIcon name="chevron-right" :size="16" />
+              </button>
+            </li>
+          </ul>
+          <template v-if="item.plan">
+            <p v-if="item.plan.shortage" class="m-hint m-hint--warn">На назначения не хватает <MobileMoney :value="item.plan.shortage" /></p>
+            <button type="button" class="m-text-btn" @click="$emit('open', 'envelope-reserves', { id: item.id })">
+              <MobileIcon name="edit" :size="16" />Изменить назначения
+            </button>
+          </template>
+          <p v-else-if="item.unassigned > 0" class="m-row-meta">Без назначения · <MobileMoney :value="item.unassigned" /></p>
+        </div>
       </li>
     </ul>
     <p v-else class="m-empty">У вас пока нет конвертов.</p>

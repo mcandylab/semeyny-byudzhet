@@ -125,8 +125,12 @@ watch(() => budget.phase, phase => {
         <MobileMonthSheet v-if="sheet === 'month'" @close="close" />
         <MobileExpenseSheet v-else-if="sheet === 'expense'" :data="sheetData" @close="close" @done="notify" />
         <MobileOperationSheet v-else-if="sheet === 'operation'" :data="sheetData" @close="close" @done="notify" @open="open" />
-        <MobileEnvelopeSheet v-else-if="sheet === 'envelope'" :data="sheetData" @close="close" @done="notify" />
+        <MobileEnvelopeSheet v-else-if="sheet === 'envelope'" :data="sheetData" @close="close" @done="notify" @open="open" />
+        <MobileEnvelopeGroupSheet v-else-if="sheet === 'envelope-group'" :data="sheetData" @close="close" @done="notify" />
+        <MobileEnvelopeReservesSheet v-else-if="sheet === 'envelope-reserves'" :data="sheetData" @close="close" @done="notify" />
+        <MobileEnvelopeArticleSheet v-else-if="sheet === 'envelope-article'" :data="sheetData" @close="close" @open="open" />
         <MobileMoneyAccountSheet v-else-if="sheet === 'money-account'" :data="sheetData" @close="close" @done="notify" />
+        <MobileAccountBreakdownSheet v-else-if="sheet === 'account-breakdown'" :data="sheetData" @close="close" @done="notify" />
         <MobileGoalSheet v-else-if="sheet === 'goal'" :data="sheetData" @close="close" @done="notify" />
         <MobileIncomeSheet v-else-if="sheet === 'income'" @close="close" @open="open" />
         <MobileIncomeAllocationSheet v-else-if="sheet === 'income-allocation'" :data="sheetData" @close="close" @done="notify" @open="open" />

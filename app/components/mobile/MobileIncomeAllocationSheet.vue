@@ -18,13 +18,14 @@ const destination = ref("");
 // Money in an envelope always lies on some account.
 const storageAccount = ref(budget.accounts[0]?.id || "");
 const amountText = ref("");
+const purposeName = ref("");
 const saving = ref(false);
 const toGoal = computed(() => destinationType.value === "goal");
 const mode = computed(() => modes[destinationType.value]);
 const accountOptions = computed(() => budget.accounts.map(balanceOption));
 const destinations = computed(() => {
   if (toGoal.value) return budget.goals.map(goal => ({ id: goal.id, name: goal.name, icon: "target" }));
-  return budget.envelopes.map(balanceOption);
+  return budget.envelopeOptions;
 });
 const amount = computed(() => parseAmount(amountText.value));
 const canSubmit = computed(() => !saving.value && amount.value > 0 && amount.value <= (remaining.value || 0)
@@ -50,7 +51,7 @@ async function submit() {
   } else {
     saved = await budget.recordOperation({
       type: "deposit", amount: amount.value, date: todayKey(), envelope: destination.value, account: storageAccount.value,
-      otherIncome: incomeId, paydayActual: paydayId
+      otherIncome: incomeId, paydayActual: paydayId, purposeName: purposeName.value
     });
   }
   saving.value = false;
@@ -102,6 +103,10 @@ async function submit() {
         <button v-else-if="!accountOptions.length" class="m-add-row" type="button" :disabled="saving" @click="emit('open', 'money-account', { isNew: true })">
           <MobileIcon name="plus" :size="20" />Добавить карту или счёт
         </button>
+        <label v-if="budget.envelopePurposesAvailable" class="m-field">
+          <span class="m-field-label">На что откладываете</span>
+          <input v-model="purposeName" class="m-input" maxlength="120" placeholder="Например, платёж за телефон" :disabled="saving">
+        </label>
       </template>
       <label class="m-field">
         <span class="m-field-label">Сумма перевода, ₽</span>

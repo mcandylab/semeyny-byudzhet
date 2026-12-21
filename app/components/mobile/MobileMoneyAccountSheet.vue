@@ -13,6 +13,7 @@ const item = props.data?.id ? props.data : null;
 const form = reactive({
   name: item?.name || "",
   subtitle: item?.subtitle || "",
+  description: item?.description || "",
   amount: item?.amount ? fmt(item.amount) : "",
   kind: item?.kind || "card"
 });
@@ -37,6 +38,9 @@ async function save() {
     id: item?.id || createdId.value || undefined,
     name: form.name,
     subtitle: form.subtitle,
+    ...(budget.accountDescriptionsAvailable && form.description.trim() !== (item?.description || "")
+      ? { description: form.description }
+      : {}),
     kind: form.kind,
     amount: change.value ? typed.value : undefined,
     counterpart: counterpartId.value
@@ -66,7 +70,13 @@ async function archive() {
     </label>
     <label class="m-field">
       <span class="m-field-label">Подпись</span>
-      <input v-model="form.subtitle" class="m-input" maxlength="32" placeholder="Например, Общий или *3100" @keydown.enter="save">
+      <input v-model="form.subtitle" class="m-input" maxlength="32" :placeholder="form.kind === 'cash' ? 'Например, На десятину' : 'Например, Общий или *3100'" @keydown.enter="save">
+      <span class="m-muted">Подпись с «На» указывает назначение всего остатка.</span>
+    </label>
+    <label class="m-field">
+      <span class="m-field-label">На что отложены деньги</span>
+      <textarea v-model="form.description" class="m-input m-textarea" rows="2" maxlength="240" placeholder="Например, 2 200 ₽ на еду" :disabled="!budget.accountDescriptionsAvailable || item?.archived" />
+      <span v-if="!budget.accountDescriptionsAvailable" class="m-muted">Поле будет доступно после обновления сервера.</span>
     </label>
     <label class="m-field">
       <span class="m-field-label">{{ item ? 'Сейчас на счёте, ₽' : 'Сколько на нём сейчас, ₽' }}</span>

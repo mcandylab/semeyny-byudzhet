@@ -20,6 +20,9 @@ const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", ",", "0", "back"];
 const KEY_LABELS = { ",": "Запятая", back: "Стереть" };
 
 const budget = useFamilyBudget();
+const fromPurpose = Boolean(props.data?.purposeDeposit || props.data?.reserveId);
+const free = Boolean(props.data?.free);
+const fixedEnvelope = free || Boolean(props.data?.standalone);
 const initialType = props.data?.type === "account_transfer" ? "transfer" : props.data?.type;
 const type = ref(TYPES.some(item => item.key === initialType) ? initialType : "purchase");
 // A transfer moves money between envelopes (accounts stay) or between accounts (envelopes stay).
@@ -32,12 +35,15 @@ const accountTransfer = computed(() => kind.value === "account_transfer");
 const usesEnvelope = computed(() => !accountTransfer.value);
 const digits = ref("");
 const name = ref("");
+const purposeName = ref("");
+const purposeDeposit = ref(props.data?.purposeDeposit || "");
 const days = ref(1);
 const date = ref(todayKey());
 const busy = ref(false);
 
 // The envelope passed in, else the last one used, else «Еда», else the first.
 function initialEnvelope() {
+  if (fixedEnvelope || fromPurpose) return props.data.envelope;
   const ids = budget.envelopes.map(item => item.id);
   if (ids.includes(props.data?.envelope)) return props.data.envelope;
   const last = budget.operations.find(item => ids.includes(item.envelopeId));
@@ -48,12 +54,25 @@ function initialEnvelope() {
 function initialAccount() {
   const ids = budget.accounts.map(item => item.id);
   if (ids.includes(props.data?.account)) return props.data.account;
+  if (ids.includes(purpose.value?.accountId)) return purpose.value.accountId;
   const last = budget.operations.find(item => (item.type === "purchase" || item.type === "deposit") && ids.includes(item.accountId));
   return last?.accountId || ids[0] || "";
 }
 const envelopeId = ref(initialEnvelope());
 const envelope = computed(() => budget.envelopeById[envelopeId.value]);
-const envelopeOptions = computed(() => budget.envelopes.map(balanceOption));
+const envelopeOptions = computed(() => budget.envelopeOptions);
+const plan = computed(() => budget.reserves[envelopeId.value]);
+const available = computed(() => plan.value?.free ?? envelope.value?.unassigned ?? 0);
+const purpose = computed(() => {
+  if (kind.value !== "purchase") return null;
+  if (props.data?.reserveId) return plan.value?.items.find(row => row.id === props.data.reserveId);
+  return envelope.value?.purposes.find(item => item.id === purposeDeposit.value);
+});
+const purposeOptions = computed(() => [
+  balanceOption({ id: "", name: plan.value ? "Свободный остаток" : "Без назначения", amount: available.value, icon: "wallet" }),
+  ...envelope.value.purposes.map(item => balanceOption({ ...item, icon: "target" }))
+]);
+watch(envelopeId, () => { purposeDeposit.value = ""; });
 // Where a transfer goes: picked by hand, never where the money leaves.
 const toEnvelopeId = ref("");
 const toEnvelope = computed(() => (toEnvelopeId.value !== envelopeId.value ? budget.envelopeById[toEnvelopeId.value] : null));
@@ -77,11 +96,18 @@ const suggestions = computed(() => {
 });
 
 function reset() {
-  name.value = suggestions.value[0] || "";
+  name.value = props.data?.article || fixedEnvelope
+    ? (kind.value === "purchase" ? envelope.value?.name : DEFAULTS[kind.value][0])
+    : suggestions.value[0] || "";
   days.value = kind.value === "purchase" ? 1 : 0;
 }
 reset();
 watch(kind, reset);
+if (fromPurpose && purpose.value) {
+  name.value = purpose.value.name;
+  digits.value = String(purpose.value.amount).replace(".", ",");
+  days.value = 0;
+}
 
 // What was typed on the keypad: "1250", "1250," or "1250,5". Kopecks go after the comma.
 const amount = computed(() => Number(digits.value.replace(",", ".")) || 0);
@@ -90,17 +116,25 @@ const typedAmount = computed(() => {
   return kopecks === undefined ? fmt(Number(rubles)) : `${fmt(Number(rubles))},${kopecks}`;
 });
 // Money leaves an envelope on a purchase or a transfer, and an account on a purchase or a transfer between accounts.
-const envelopeShort = computed(() => (kind.value === "purchase" || transfer.value) && envelope.value && amount.value > envelope.value.amount);
+const envelopeLimit = computed(() => purpose.value?.amount ?? available.value);
+const envelopeShort = computed(() => (kind.value === "purchase" || transfer.value) && envelope.value && amount.value > envelopeLimit.value);
 const accountShort = computed(() => (kind.value === "purchase" || accountTransfer.value) && account.value && amount.value > account.value.amount);
 const shortage = computed(() => envelopeShort.value || accountShort.value);
 const shortageText = computed(() => {
-  if (envelopeShort.value) return `В «${envelope.value.name}» только ${fmt(envelope.value.amount)} ₽`;
+  if (envelopeShort.value) {
+    if (purpose.value) return `На «${purpose.value.name}» отложено ${fmt(envelopeLimit.value)} ₽`;
+    if (plan.value) return `В «${envelope.value.name}» свободно только ${fmt(envelopeLimit.value)} ₽`;
+    const available = envelope.value.purposes.length ? " без назначения" : "";
+    return `В «${envelope.value.name}»${available} только ${fmt(envelopeLimit.value)} ₽`;
+  }
   if (accountShort.value) return `На счёте «${account.value.label}» только ${fmt(account.value.amount)} ₽`;
   return "";
 });
 const ready = computed(() => {
+  if ((free && !plan.value) || (fromPurpose && !purpose.value) || (props.data?.reserveId && plan.value?.shortage)) return false;
   if (accountTransfer.value) return Boolean(account.value && toAccount.value);
   if (transfer.value) return Boolean(envelope.value && toEnvelope.value);
+  if (kind.value === "purchase" && purposeDeposit.value && !purpose.value) return false;
   return Boolean(envelope.value && account.value);
 });
 const canSubmit = computed(() => amount.value > 0 && ready.value && !shortage.value && !busy.value);
@@ -108,7 +142,8 @@ const submitLabel = computed(() => {
   if (busy.value) return transfer.value || accountTransfer.value ? "Перевожу…" : "Записываю…";
   if (accountTransfer.value) return toAccount.value ? "Перевести" : "Выберите, куда перевести";
   if (transfer.value) return toEnvelope.value ? "Перевести" : "Выберите, куда перевести";
-  return deposit.value ? "Пополнить конверт" : "Записать покупку";
+  if (fixedEnvelope) return deposit.value ? "Пополнить остаток" : "Записать расход";
+  return deposit.value ? (props.data?.article ? "Пополнить статью" : "Пополнить конверт") : fromPurpose ? "Записать расход" : "Записать покупку";
 });
 
 // Up to 9 digits of rubles (the server takes at most 100 000 000) and 2 of kopecks.
@@ -136,10 +171,13 @@ async function submit() {
   const operationKind = kind.value;
   const done = await budget.recordOperation({
     type: operationKind, envelope: envelopeId.value, toEnvelope: toEnvelopeId.value, account: accountId.value, toAccount: toAccountId.value,
-    name: name.value, amount: amount.value, days: days.value, date: date.value || todayKey()
+    name: name.value, amount: amount.value, days: days.value, date: date.value || todayKey(),
+    free, reserveId: props.data?.reserveId,
+    purposeName: purposeName.value, purposeDeposit: props.data?.reserveId ? undefined : purpose.value?.id
   });
   busy.value = false;
   if (!done) return;
+  if (typeof done === "string") return emit("done", done);
   const title = name.value.trim() || DEFAULTS[operationKind][0];
   const sum = fmt(amount.value);
   const where = budget.accounts.length > 1 ? ` (${fromAccount})` : "";
@@ -153,11 +191,11 @@ async function submit() {
 </script>
 
 <template>
-  <MobileSheet title="Новая операция" tall @close="$emit('close')">
-    <div class="m-segment">
+  <MobileSheet :title="fixedEnvelope ? 'Свободный остаток' : fromPurpose ? 'Расход из конверта' : 'Новая операция'" :eyebrow="free || (fromPurpose && !fixedEnvelope) ? envelope?.name : ''" tall @close="$emit('close')">
+    <div v-if="!fromPurpose" class="m-segment">
       <button v-for="item in TYPES" :key="item.key" type="button" :class="{ on: type === item.key }" :aria-pressed="type === item.key" @click="type = item.key">{{ item.label }}</button>
     </div>
-    <div v-if="type === 'transfer'" class="m-segment m-segment--sm" role="radiogroup" aria-label="Что переводим">
+    <div v-if="type === 'transfer' && !data?.article && !fixedEnvelope" class="m-segment m-segment--sm" role="radiogroup" aria-label="Что переводим">
       <button type="button" role="radio" :aria-checked="!accountTransfer" :class="{ on: !accountTransfer }" @click="transferBetween = 'envelopes'">Между конвертами</button>
       <button type="button" role="radio" :aria-checked="accountTransfer" :class="{ on: accountTransfer }" @click="transferBetween = 'accounts'">Между счетами</button>
     </div>
@@ -166,6 +204,7 @@ async function submit() {
       <span v-if="!transfer && !accountTransfer" class="m-amount-sign">{{ deposit ? '+' : '−' }}</span>{{ typedAmount }}<span class="m-amount-cur">₽</span><i class="m-caret" aria-hidden="true" />
     </div>
     <p v-if="shortage" class="m-hint m-hint--flush m-hint--warn">{{ shortageText }}</p>
+    <p v-else-if="fromPurpose && !purpose" class="m-hint m-hint--flush m-hint--warn">На это назначение больше нет остатка.</p>
 
     <template v-if="(budget.envelopes.length || accountTransfer) && budget.accounts.length">
       <div class="m-suggest">
@@ -174,12 +213,35 @@ async function submit() {
       </div>
 
       <MobileDestinationPicker
-        v-if="usesEnvelope"
+        v-if="usesEnvelope && !fromPurpose && !fixedEnvelope"
         v-model="envelopeId"
         :label="deposit ? 'В конверт' : 'Из конверта'"
         list-label="Доступные конверты"
         placeholder="Выберите конверт"
         :options="envelopeOptions"
+        :disabled="busy"
+      />
+      <p v-if="plan && usesEnvelope && !fromPurpose" class="m-hint m-hint--flush">
+        Свободно в «{{ envelope.name }}» · <MobileMoney :value="plan.free" />
+      </p>
+      <p v-else-if="data?.standalone && envelope && !fromPurpose" class="m-hint m-hint--flush">
+        В конверте · <MobileMoney :value="envelope.amount" />
+      </p>
+      <label v-if="deposit && !free && budget.envelopePurposesAvailable" class="m-field">
+        <span class="m-field-label">На что откладываете</span>
+        <input v-model="purposeName" class="m-input" maxlength="120" placeholder="Например, платёж за телефон" :disabled="busy">
+      </label>
+      <div v-if="fromPurpose && purpose" class="m-field">
+        <span class="m-field-label">Из отложенного</span>
+        <p>{{ purpose.name }} · <MobileMoney :value="purpose.amount" /></p>
+      </div>
+      <MobileDestinationPicker
+        v-else-if="!free && !fromPurpose && kind === 'purchase' && envelope?.purposes.length"
+        v-model="purposeDeposit"
+        label="Что оплачиваете"
+        list-label="Назначения в конверте"
+        placeholder="Без назначения"
+        :options="purposeOptions"
         :disabled="busy"
       />
       <MobileDestinationPicker
@@ -202,6 +264,7 @@ async function submit() {
         :options="accountOptions"
         :disabled="busy"
       />
+      <p v-else-if="fromPurpose && account" class="m-hint m-hint--flush">Со счёта «{{ account.label }}»</p>
       <MobileDestinationPicker
         v-if="accountTransfer && accountTargets.length"
         v-model="toAccountId"

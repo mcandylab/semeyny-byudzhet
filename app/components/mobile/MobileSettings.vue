@@ -181,6 +181,18 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <template v-if="budget.accountOnly.length">
+      <p class="m-group-title">Вне конвертов</p>
+      <div class="m-group">
+        <div v-for="item in budget.accountOnly" :key="item.id" class="m-set-row">
+          <span class="m-set-icon" style="--c: var(--m-cyan-text)"><MobileIcon name="wallet" :size="20" /></span>
+          <span class="m-set-label">{{ item.name }}<small><MobileMoney :value="item.amount" /></small></span>
+          <button type="button" class="m-chip m-chip--button m-chip--sm" @click="budget.setAccountOnly(item, false)">Вернуть в конверты</button>
+        </div>
+      </div>
+      <p class="m-hint">Действует в этом браузере. Если сумма изменится, конверт снова появится в списке.</p>
+    </template>
+
     <p class="m-group-title">Данные</p>
     <div class="m-group">
       <button class="m-set-row" type="button" @click="download">

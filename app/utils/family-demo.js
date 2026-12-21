@@ -2,10 +2,11 @@
 // createPocketbaseApi. The design pages (/mobile) use it, so they show every
 // screen without a server, and nothing typed there is saved anywhere.
 
-import { currentPayday, dateKey, normalizeGoalSchedule } from "./budget";
-import { accountLabel, byPosition, CATEGORY_META, dayToPb, monthKey } from "./family";
-import { otherIncomeBalances } from "./other-income";
-import { actualPaydayBalance, paydayGoalProgress } from "./payday-actual";
+import { currentPayday, dateKey, normalizeGoalSchedule, roundMoney } from "./budget.js";
+import { accountLabel, byPosition, CATEGORY_META, dayToPb, monthKey } from "./family.js";
+import { activeEnvelopePurposes, unassignedEnvelopeMoney } from "./envelope-purposes.js";
+import { otherIncomeBalances } from "./other-income.js";
+import { actualPaydayBalance, paydayGoalProgress } from "./payday-actual.js";
 
 const clone = value => JSON.parse(JSON.stringify(value));
 const stamp = (date = new Date()) => date.toISOString().replace("T", " ");
@@ -55,15 +56,16 @@ function snapshot() {
     { id: "demoenvelope003", name: "Еда", balance: 12450.6, category: "food" },
     { id: "demoenvelope004", name: "Подарки", balance: 7000, category: "obligations" },
     { id: "demoenvelope005", name: "Детям", balance: 5200, category: "family" },
-    { id: "demoenvelope006", name: "Бензин", balance: 3800, category: "auto" }
+    { id: "demoenvelope006", name: "Бензин", balance: 3800, category: "auto" },
+    { id: "demoenvelope007", name: "Отложено", balance: 2500, category: "obligations" }
   ], item => ({ ...item, archived: false, category: `cat_${item.category}` }));
 
-  // Together the accounts hold what the envelopes hold: 306 450 ₽.
+  // Together the accounts hold what the envelopes hold.
   const accounts = rows([
-    { id: "demoaccount0001", name: "Зарплатная карта", subtitle: "*4417", kind: "card", balance: 120450.6 },
+    { id: "demoaccount0001", name: "Зарплатная карта", subtitle: "*4417", kind: "card", balance: 122950.6 },
     { id: "demoaccount0002", name: "Накопления", subtitle: "Общий", kind: "account", balance: 175000 },
     { id: "demoaccount0003", name: "Наличные", kind: "cash", balance: 11000 }
-  ], item => ({ ...item, archived: false }));
+  ], item => ({ description: "", manual_breakdown: null, ...item, archived: false }));
 
   const operation = (id, envelope, account, type, name, amount, days, ago) => {
     const target = envelopes.find(item => item.id === envelope);
@@ -76,6 +78,7 @@ function snapshot() {
   };
 
   return {
+    envelopePurposesAvailable: true,
     households: [{ id: household, name: "Семейный бюджет", salary: 180000, tithe_rate: 10, created: stamp(), updated: stamp() }],
     users: [
       { id: "demouserowner01", username: "anna", name: "Анна", role: "owner", household, created: stamp(), updated: stamp() },
@@ -92,7 +95,8 @@ function snapshot() {
       operation("demooperation03", "demoenvelope006", "demoaccount0003", "purchase", "Бензин", 2200, 0, 1),
       operation("demooperation04", "demoenvelope003", "demoaccount0001", "purchase", "Продукты", 1870, 1, 3),
       operation("demooperation05", "demoenvelope005", "demoaccount0003", "purchase", "Аптека", 939.9, 0, 3),
-      operation("demooperation06", "demoenvelope003", "demoaccount0001", "deposit", "Пополнение", 18000, 0, 7)
+      operation("demooperation06", "demoenvelope003", "demoaccount0001", "deposit", "Пополнение", 18000, 0, 7),
+      { ...operation("demooperation07", "demoenvelope007", "demoaccount0001", "deposit", "Пополнение", 2500, 0, 8), purpose_name: "Платёж за телефон" }
     ],
     goals: rows([
       { id: "demogoal0000001", name: "Отпуск на море", target: 220000, saved: 96000, planned: 15000, payday: "20", due_date: "2027-06-01" },
@@ -114,6 +118,18 @@ export function createDemoApi({ signedIn = true } = {}) {
   const db = snapshot();
   let user = signedIn ? db.users[0] : null;
   const find = (name, id) => db[name].find(record => record.id === id) || fail("Запись не найдена");
+
+  function checkEnvelopeDebit(envelope, amount, purposeId) {
+    const purposes = activeEnvelopePurposes(db.operations)[envelope.id] || [];
+    if (purposeId) {
+      const purpose = purposes.find(item => item.id === purposeId);
+      if (!purpose || amount > purpose.amount) fail("На это назначение отложено меньше указанной суммы");
+      return purpose;
+    }
+    if (purposes.length && amount > unassignedEnvelopeMoney(envelope.balance, purposes)) {
+      fail(`В конверте «${envelope.name}» недостаточно денег без назначения`);
+    }
+  }
 
   function allocationSource(incomeId, paydayId, amount) {
     if (incomeId && paydayId) fail("Выберите один источник денег");
@@ -156,6 +172,9 @@ export function createDemoApi({ signedIn = true } = {}) {
 
     async create(name, data) {
       const record = { id: newId(), created: stamp(), updated: stamp(), ...data };
+      // PocketBase initializes number fields to zero, including empty envelopes.
+      if (name === "envelopes" || name === "accounts") record.balance ??= 0;
+      if (name === "accounts") record.manual_breakdown = null;
       if (name === "invites") {
         const code = Array.from({ length: 8 }, () => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[Math.floor(Math.random() * 32)]).join("");
         Object.assign(record, { code, created_by: user.id, expires_at: stamp(new Date(Date.now() + 72 * 3600000)), used_by: "", used_at: "" });
@@ -165,6 +184,16 @@ export function createDemoApi({ signedIn = true } = {}) {
     },
     async update(name, id, data) {
       return clone(Object.assign(find(name, id), data, { updated: stamp() }));
+    },
+    async saveAccountBreakdown(id, { updated, items, reset }) {
+      const account = find("accounts", id);
+      if (account.archived || account.updated !== updated) fail("Счёт изменился. Откройте список назначений заново");
+      if (!reset && roundMoney(items.reduce((sum, item) => sum + item.amount, 0)) > account.balance) {
+        fail("Сумма назначений больше остатка на счёте");
+      }
+      account.manual_breakdown = reset ? null : { items: clone(items), balance: account.balance, since: stamp() };
+      account.updated = stamp();
+      return clone(account);
     },
     async remove(name, id) {
       find(name, id);
@@ -277,9 +306,14 @@ export function createDemoApi({ signedIn = true } = {}) {
         record.updated = stamp();
       };
       if ((body.other_income || body.payday_actual) && body.type !== "deposit") fail("Доход можно распределить только пополнением конверта");
+      const purposeName = String(body.purpose_name || "").trim().slice(0, 120);
+      if ((purposeName && body.type !== "deposit") || (body.purpose_deposit && body.type !== "purchase")) {
+        fail("Назначение можно указать при пополнении или покупке");
+      }
       const source = allocationSource(body.other_income, body.payday_actual, body.amount);
       const firstAccount = () => db.accounts.find(item => !item.archived) || fail("Сначала добавьте счёт");
       const parts = {};
+      let purpose;
       if (body.type === "account_transfer") {
         parts.account = find("accounts", body.account);
         parts.toAccount = find("accounts", body.to_account);
@@ -290,6 +324,7 @@ export function createDemoApi({ signedIn = true } = {}) {
         parts.envelope = find("envelopes", body.envelope);
         parts.toEnvelope = find("envelopes", body.to_envelope);
         if (parts.toEnvelope === parts.envelope) fail("Выберите другой конверт, куда переводить");
+        checkEnvelopeDebit(parts.envelope, body.amount);
         move(parts.envelope, -body.amount, "В конверте");
         move(parts.toEnvelope, body.amount);
       } else {
@@ -297,6 +332,7 @@ export function createDemoApi({ signedIn = true } = {}) {
         parts.account = body.account ? find("accounts", body.account) : firstAccount();
         const change = body.type === "deposit" ? body.amount : -body.amount;
         if (change < 0 && -change > parts.account.balance) fail(`На счёте «${parts.account.name}» недостаточно денег`);
+        if (change < 0) purpose = checkEnvelopeDebit(parts.envelope, -change, body.purpose_deposit);
         move(parts.envelope, change, "В конверте");
         move(parts.account, change, "На счёте");
       }
@@ -304,6 +340,8 @@ export function createDemoApi({ signedIn = true } = {}) {
       parts.operation = {
         id: newId(), type: body.type, amount: body.amount, name: body.name || source.name || names[body.type], days: body.type === "purchase" ? body.days : 0,
         ...source.fields,
+        ...(purposeName || purpose ? { purpose_name: purpose?.name || purposeName } : {}),
+        ...(purpose ? { purpose_deposit: purpose.id } : {}),
         ...(body.payday_actual ? { payday_deposit: true } : {}),
         ...(parts.envelope ? { envelope: parts.envelope.id, envelope_name: parts.envelope.name } : {}),
         ...(parts.toEnvelope ? { to_envelope: parts.toEnvelope.id, to_envelope_name: parts.toEnvelope.name } : {}),
@@ -330,6 +368,7 @@ export function createDemoApi({ signedIn = true } = {}) {
       } else if (operation.type === "transfer") {
         parts.envelope = find("envelopes", operation.envelope);
         parts.toEnvelope = find("envelopes", operation.to_envelope);
+        checkEnvelopeDebit(parts.toEnvelope, operation.amount);
         back(parts.toEnvelope, -operation.amount);
         back(parts.envelope, operation.amount);
       } else {
@@ -337,6 +376,7 @@ export function createDemoApi({ signedIn = true } = {}) {
         parts.account = find("accounts", operation.account);
         const change = operation.type === "deposit" ? -operation.amount : operation.amount;
         if (change < 0 && (-change > parts.envelope.balance || -change > parts.account.balance)) fail("Нельзя отменить пополнение: денег осталось меньше");
+        if (change < 0) checkEnvelopeDebit(parts.envelope, -change, operation.purpose_name ? operation.id : "");
         back(parts.envelope, change);
         back(parts.account, change);
       }
@@ -345,10 +385,11 @@ export function createDemoApi({ signedIn = true } = {}) {
     },
     async setEnvelopeBalance(id, body) {
       const envelope = find("envelopes", id);
-      const change = Math.round((body.balance - envelope.balance) * 100) / 100;
+      const change = roundMoney(body.balance - envelope.balance);
       if (!change) return clone({ envelope });
       const account = body.account ? find("accounts", body.account) : db.accounts.find(item => !item.archived);
       if (change < 0 && -change > account.balance) fail(`На счёте «${account.name}» столько нет. Выберите другой счёт`);
+      if (change < 0) checkEnvelopeDebit(envelope, -change);
       envelope.balance = body.balance;
       account.balance = Math.round((account.balance + change) * 100) / 100;
       return clone({ envelope, account });

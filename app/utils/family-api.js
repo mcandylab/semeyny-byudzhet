@@ -47,7 +47,19 @@ export function createPocketbaseApi(baseUrl) {
       const lists = await Promise.all(COLLECTIONS.map(name => (
         name === "invites" && user.role !== "owner" ? [] : pb.collection(name).getFullList({ batch: 500 })
       )));
-      return Object.fromEntries(COLLECTIONS.map((name, index) => [name, lists[index]]));
+      const data = Object.fromEntries(COLLECTIONS.map((name, index) => [name, lists[index]]));
+      // A local frontend can be connected to a server that has yet to get this migration.
+      if (data.operations.length) {
+        data.envelopePurposesAvailable = Object.hasOwn(data.operations[0], "purpose_name");
+      } else {
+        data.envelopePurposesAvailable = await pb.collection("operations")
+          .getList(1, 1, { filter: "purpose_name != ''", fields: "id" })
+          .then(() => true, (error) => {
+            if (error.status === 400) return false;
+            throw error;
+          });
+      }
+      return data;
     },
 
     create: (name, data) => pb.collection(name).create(data),
@@ -60,6 +72,7 @@ export function createPocketbaseApi(baseUrl) {
     undoOperation: id => pb.send(`/api/family/operations/${encodeURIComponent(id)}`, { method: "DELETE" }),
     // A balance typed by hand: the difference comes from an account or goes back to it.
     setEnvelopeBalance: (id, body) => pb.send(`/api/family/envelopes/${encodeURIComponent(id)}/balance`, { method: "POST", body }),
+    saveAccountBreakdown: (id, body) => pb.send(`/api/family/accounts/${encodeURIComponent(id)}/breakdown`, { method: "PUT", body }),
     savePaydayActual: body => pb.send("/api/family/payday-actual", { method: "PUT", body }),
     updateOtherIncome: (id, body) => pb.send(`/api/family/other-income/${encodeURIComponent(id)}`, { method: "PATCH", body }),
     contributeIncomeToGoal: body => pb.send(

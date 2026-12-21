@@ -1,5 +1,6 @@
 <script setup>
 import { fmt, groupOperationsByDay, monthInfo } from "~/utils/family";
+import { groupEnvelopeRows } from "~/utils/envelope-groups";
 
 const props = defineProps({ account: { type: Object, default: null } });
 defineEmits(["go", "open", "select-account"]);
@@ -61,6 +62,17 @@ const accountHistory = computed(() => {
     amountSign: item.type === "deposit" || item.toAccountId === id ? "+" : "−"
   }));
 });
+const accountAllocation = computed(() => {
+  const breakdown = budget.accountBreakdowns[props.account?.id];
+  if (!breakdown || !budget.envelopeGroups.length || props.account.manualBreakdown) return breakdown;
+  // Use only the rows in this section, preserving each account's own share.
+  const grouped = rows => groupEnvelopeRows(rows, budget.envelopeGroups);
+  return {
+    ...breakdown, items: grouped(breakdown.items),
+    group: breakdown.group && { ...breakdown.group, items: grouped(breakdown.group.items) },
+    unlinked: grouped(breakdown.unlinked || [])
+  };
+});
 
 const top = computed(() => budget.categoryTotals[0]);
 const topShare = computed(() => (calc.value.expenses ? Math.round(top.value.amount / calc.value.expenses * 100) : 0));
@@ -99,9 +111,20 @@ const recent = computed(() => groupOperationsByDay(showAllAccountOperations.valu
         </li>
       </ul>
 
-      <section class="m-overview-balance" aria-label="Свободный остаток">
+      <button
+        v-if="budget.freeEnvelope"
+        type="button"
+        class="m-overview-balance m-overview-income-balance"
+        :aria-label="`Свободный остаток, ${fmt(budget.freeEnvelope.amount)} ₽`"
+        @click="$emit('open', 'envelope-article', { id: budget.freeEnvelope.id, standalone: true })"
+      >
+        <span class="m-overview-income-source">Свободный остаток</span>
+        <span class="m-overview-amount" aria-live="polite"><MobileMoney :value="budget.freeEnvelope.amount" /></span>
+        <MobileIcon name="chevron-right" :size="16" />
+      </button>
+      <section v-else class="m-overview-balance" :aria-label="budget.homeReserves.length ? 'Остаток зарплаты' : 'Свободный остаток'">
         <div>
-          <h1>Свободный остаток</h1>
+          <h1>{{ budget.homeReserves.length ? 'Остаток зарплаты' : 'Свободный остаток' }}</h1>
           <p v-if="actual?.remaining < 0" class="m-overview-short">Не хватает <MobileMoney :value="-actual.remaining" /></p>
           <p v-else-if="!actual" class="m-overview-balance-hint">Выплата ещё не указана</p>
         </div>
@@ -110,6 +133,20 @@ const recent = computed(() => groupOperationsByDay(showAllAccountOperations.valu
           <span v-else>—</span>
         </p>
       </section>
+      <button
+        v-for="plan in budget.homeReserves"
+        :key="plan.id"
+        type="button"
+        class="m-overview-balance m-overview-income-balance"
+        :aria-label="`Свободный остаток в «${plan.name}», ${fmt(plan.free)} ₽`"
+        @click="$emit('open', 'envelope-article', { id: plan.id, free: true })"
+      >
+        <span class="m-overview-income-source">Свободный остаток<br>
+          <span class="m-overview-balance-hint">{{ plan.name }}</span>
+        </span>
+        <span class="m-overview-amount"><MobileMoney :value="plan.free" /></span>
+        <MobileIcon name="chevron-right" :size="16" />
+      </button>
       <button
         v-for="item in incomeToAllocate"
         :key="item.id"
@@ -150,7 +187,68 @@ const recent = computed(() => groupOperationsByDay(showAllAccountOperations.valu
         </button>
       </div>
 
-      <div v-if="account" :id="accountPanelId" class="m-overview-account-details" role="region" :aria-label="'Операции по счёту «' + account.label + '»'">
+      <div v-if="account" :id="accountPanelId" class="m-overview-account-details" role="region" :aria-label="'Счёт «' + account.label + '»'">
+        <section v-if="accountAllocation" class="m-card m-account-breakdown" aria-label="На что лежат деньги">
+          <div class="m-account-breakdown-head">
+            <h3 class="m-h2"><b>На что лежат деньги</b></h3>
+            <button
+              v-if="account.manualBreakdown !== undefined"
+              class="m-text-btn"
+              type="button"
+              aria-label="Изменить назначения"
+              @click="$emit('open', 'account-breakdown', { id: account.id })"
+            ><MobileIcon name="edit" :size="15" />Изменить</button>
+          </div>
+          <ul v-if="account.amount > 0" class="m-list">
+            <li v-for="item in accountAllocation.items" :key="item.id" class="m-account-breakdown-row">
+              <span class="m-account-breakdown-icon" :style="{ '--c': item.color }"><MobileIcon :name="item.icon" :size="15" /></span>
+              <span class="m-account-breakdown-name">
+                {{ item.name }}
+                <small v-if="item.envelope">{{ item.envelope }}</small>
+              </span>
+              <MobileMoney :value="item.amount" />
+            </li>
+            <li v-if="accountAllocation.group" :key="account.id" class="m-account-group">
+              <details open>
+                <summary class="m-account-breakdown-row">
+                  <span class="m-account-breakdown-icon"><MobileIcon name="chevron-down" :size="15" /></span>
+                  <span class="m-account-breakdown-name">
+                    Остальные конверты
+                    <small>Полные остатки по всем счетам</small>
+                  </span>
+                </summary>
+                <ul class="m-list" aria-label="Полные остатки в конвертах">
+                  <li v-for="item in accountAllocation.group.items" :key="item.id" class="m-account-breakdown-row">
+                    <span class="m-account-breakdown-icon" :style="{ '--c': item.color }"><MobileIcon :name="item.icon" :size="15" /></span>
+                    <span class="m-account-breakdown-name">{{ item.name }}</span>
+                    <MobileMoney :value="item.amount" />
+                  </li>
+                </ul>
+              </details>
+            </li>
+            <li v-if="accountAllocation.unknown > 0" class="m-account-breakdown-row m-account-breakdown-unknown">
+              <span class="m-account-breakdown-icon"><MobileIcon name="wallet" :size="15" /></span>
+              <span class="m-account-breakdown-name">На счёте без уточнения</span>
+              <MobileMoney :value="accountAllocation.unknown" />
+            </li>
+          </ul>
+          <p v-else class="m-muted">На счёте пока нет денег.</p>
+          <details v-if="accountAllocation.unlinked?.length" :key="account.id" class="m-account-unlinked" open>
+            <summary>Конверты без привязки к счёту <MobileIcon name="chevron-down" :size="16" /></summary>
+            <ul class="m-list" aria-label="Суммы в конвертах без привязки к счёту">
+              <li v-for="item in accountAllocation.unlinked" :key="item.id" class="m-account-breakdown-row">
+                <span class="m-account-breakdown-icon" :style="{ '--c': item.color }"><MobileIcon :name="item.icon" :size="15" /></span>
+                <span class="m-account-breakdown-name">
+                  {{ item.name }}
+                  <small v-if="item.envelope">{{ item.envelope }}</small>
+                </span>
+                <MobileMoney :value="item.amount" />
+              </li>
+            </ul>
+          </details>
+          <p v-if="account.manualBreakdown === undefined" class="m-muted">Редактирование появится после обновления сервера.</p>
+        </section>
+        <p v-if="account.description" class="m-account-description">{{ account.description }}</p>
         <div class="m-overview-actions" role="group" aria-label="Новая операция">
           <button
             v-for="action in actions"

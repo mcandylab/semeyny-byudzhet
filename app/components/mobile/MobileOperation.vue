@@ -14,6 +14,7 @@ const meta = computed(() => {
   if (item.type === "account_transfer") return `«${item.account}» → «${item.toAccount}»`;
   if (item.type === "transfer") return `«${item.envelope}» → «${item.toEnvelope}»`;
   const parts = [`${deposit.value ? "в" : "из"} «${item.envelope}»`];
+  if (item.purposeName && item.purposeName !== item.name) parts.push(item.purposeName);
   if (item.account) parts.push(item.account);
   if (!deposit.value && item.days) parts.push(`на ${daysLabel(item.days)}`);
   return parts.join(" · ");

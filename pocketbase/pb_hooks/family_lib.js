@@ -170,6 +170,33 @@ function ownRecord(app, auth, collection, id, missing) {
 const ownEnvelope = (app, auth, id) => ownRecord(app, auth, "envelopes", id, "Конверт не найден");
 const ownAccount = (app, auth, id) => ownRecord(app, auth, "accounts", id, "Счёт не найден");
 
+function saveAccountBreakdown(app, auth, id, body) {
+  const { items, updated, reset } = body;
+  if (!reset && (!Array.isArray(items) || items.length > 80)) throw new BadRequestError("Можно указать до 80 назначений");
+  const labels = reset ? [] : items.map(item => {
+    const name = typeof item?.name === "string" ? item.name.trim() : "";
+    const amount = item?.amount;
+    if (!name || name.length > 120 || !Number.isFinite(amount) || amount <= 0 || amount !== round2(amount)) {
+      throw new BadRequestError("Укажите название и сумму для каждого назначения");
+    }
+    return { name, amount };
+  });
+  let account;
+  app.runInTransaction((txApp) => {
+    account = ownAccount(txApp, auth, id);
+    if (account.getBool("archived")) throw new BadRequestError("Счёт в архиве");
+    if (account.getString("updated") !== updated) throw new BadRequestError("Счёт изменился. Откройте список назначений заново");
+    const balance = account.getFloat("balance");
+    if (round2(labels.reduce((total, label) => total + label.amount, 0)) > balance) {
+      throw new BadRequestError("Сумма назначений больше остатка на счёте");
+    }
+    const since = new Date().toISOString().replace("T", " ");
+    account.set("manual_breakdown", reset ? null : { items: labels, balance, since });
+    txApp.save(account);
+  });
+  return account;
+}
+
 // "Карта Visa · *3100": the name with the subtitle, as the history shows it.
 function accountLabel(account) {
   const subtitle = account.getString("subtitle");
@@ -242,6 +269,41 @@ const shortIn = (where) => (title, left) => `${where} «${title}» недост�
 const envelopeShort = shortIn("В конверте");
 const accountShort = shortIn("На счёте");
 
+// A named deposit earmarks part of its envelope; linked purchases spend that part.
+function envelopePurposes(app, envelope) {
+  const entries = app.findRecordsByFilter("operations", "envelope = {:id} && purpose_name != ''", "", 0, 0, { id: envelope.id });
+  const purposes = new Map();
+  for (const entry of entries) {
+    if (entry.getString("type") === "deposit") {
+      purposes.set(entry.id, { name: entry.getString("purpose_name"), amount: entry.getFloat("amount") });
+    }
+  }
+  for (const entry of entries) {
+    const purpose = purposes.get(entry.getString("purpose_deposit"));
+    if (purpose) purpose.amount = round2(purpose.amount - entry.getFloat("amount"));
+  }
+  return purposes;
+}
+
+function moveEnvelopeMoney(app, envelope, change, refusal = envelopeShort, purposeId = "") {
+  let purpose;
+  if (change < 0) {
+    const purposes = envelopePurposes(app, envelope);
+    if (purposeId) {
+      purpose = purposes.get(purposeId);
+      if (!purpose || purpose.amount < -change) throw new BadRequestError("На это назначение отложено меньше указанной суммы");
+    } else {
+      let reserved = 0;
+      for (const entry of purposes.values()) reserved += entry.amount;
+      if (reserved > 0 && -change > round2(envelope.getFloat("balance") - reserved)) {
+        throw new BadRequestError(`В «${envelope.getString("name")}» без назначения ${rubles(envelope.getFloat("balance") - reserved)}`);
+      }
+    }
+  }
+  moveMoney(app, envelope, change, refusal);
+  return purpose;
+}
+
 const OPERATION_NAMES = { purchase: "Покупка", deposit: "Пополнение", transfer: "Перевод", account_transfer: "Перевод между счетами" };
 
 // The records an operation changed, for the app to update its cache.
@@ -266,6 +328,11 @@ function recordOperation(app, auth, body) {
   const days = type === "purchase" ? Math.round(Number(body.days) || 0) : 0;
   if (days < 0 || days > 366) throw new BadRequestError("Дней покупки: от 0 до 366");
   const name = String(body.name || "").trim().slice(0, 200);
+  const purposeName = String(body.purpose_name || "").trim().slice(0, 120);
+  const purposeDeposit = String(body.purpose_deposit || "");
+  if ((purposeName && type !== "deposit") || (purposeDeposit && type !== "purchase")) {
+    throw new BadRequestError("Назначение можно указать при пополнении или покупке");
+  }
   const incomeId = String(body.other_income || "");
   const paydayId = String(body.payday_actual || "");
   if ((incomeId || paydayId) && type !== "deposit") throw new BadRequestError("Доход можно распределить только пополнением конверта");
@@ -289,13 +356,15 @@ function recordOperation(app, auth, body) {
       parts.envelope = ownEnvelope(txApp, auth, body.envelope);
       parts.toEnvelope = ownEnvelope(txApp, auth, body.to_envelope);
       if (parts.toEnvelope.id === parts.envelope.id) throw new BadRequestError("Выберите другой конверт, куда переводить");
-      moveMoney(txApp, parts.envelope, -amount, envelopeShort);
+      moveEnvelopeMoney(txApp, parts.envelope, -amount);
       moveMoney(txApp, parts.toEnvelope, amount);
     } else {
       parts.envelope = ownEnvelope(txApp, auth, body.envelope);
       parts.account = chosenAccount(txApp, auth, body.account);
       const change = type === "deposit" ? amount : -amount;
-      moveMoney(txApp, parts.envelope, change, envelopeShort);
+      const purpose = moveEnvelopeMoney(txApp, parts.envelope, change, envelopeShort, purposeDeposit);
+      if (purpose) operation.set("purpose_deposit", purposeDeposit);
+      if (purpose || purposeName) operation.set("purpose_name", purpose?.name || purposeName);
       moveMoney(txApp, parts.account, change, accountShort);
     }
     if (parts.envelope) {
@@ -347,13 +416,15 @@ function undoOperation(app, auth, id) {
     } else if (type === "transfer") {
       parts.envelope = ownEnvelope(txApp, auth, operation.getString("envelope"));
       parts.toEnvelope = ownEnvelope(txApp, auth, operation.getString("to_envelope"));
-      moveMoney(txApp, parts.toEnvelope, -amount, (title, left) => `Нельзя отменить перевод: в «${title}» осталось ${left}`);
+      moveEnvelopeMoney(txApp, parts.toEnvelope, -amount, (title, left) => `Нельзя отменить перевод: в «${title}» осталось ${left}`);
       moveMoney(txApp, parts.envelope, amount);
     } else {
       parts.envelope = ownEnvelope(txApp, auth, operation.getString("envelope"));
       parts.account = chosenAccount(txApp, auth, operation.getString("account"));
       const deposit = type === "deposit";
-      moveMoney(txApp, parts.envelope, deposit ? -amount : amount, (title, left) => `Нельзя отменить пополнение: в «${title}» осталось ${left}`);
+      const purposeId = deposit && operation.getString("purpose_name") ? operation.id : "";
+      const change = deposit ? -amount : amount;
+      moveEnvelopeMoney(txApp, parts.envelope, change, (title, left) => `Нельзя отменить пополнение: в «${title}» осталось ${left}`, purposeId);
       moveMoney(txApp, parts.account, deposit ? -amount : amount, (title, left) => `Нельзя отменить пополнение: на счёте «${title}» осталось ${left}`);
     }
     txApp.delete(operation);
@@ -373,7 +444,7 @@ function setEnvelopeBalance(app, auth, id, body) {
     const change = round2(balance - parts.envelope.getFloat("balance"));
     if (!change) return;
     parts.account = chosenAccount(txApp, auth, body.account);
-    moveMoney(txApp, parts.envelope, change);
+    moveEnvelopeMoney(txApp, parts.envelope, change);
     moveMoney(txApp, parts.account, change, (title, left) => `На счёте «${title}» только ${left}: столько из конверта не убрать. Выберите другой счёт`);
   });
   return moved(parts);
@@ -871,6 +942,7 @@ module.exports = {
   ownerOf,
   recordOperation,
   refuseDeleteWithHistory,
+  saveAccountBreakdown,
   savePaydayActual,
   setEnvelopeBalance,
   singleHousehold,
