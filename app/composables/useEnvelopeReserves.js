@@ -38,8 +38,8 @@ export function useEnvelopeReserves(household, envelopes, db, demo, notify) {
     return save(next);
   }
 
-  // The server gets an ordinary purchase. Only the local split needs its ID.
-  function linkPurchase(envelopeId, reserveId, operationId) {
+  // Keep the existing purchases key for both purchases and outgoing transfers.
+  function linkReserveOperation(envelopeId, reserveId, operationId) {
     const plan = entries.value.find(row => row.id === envelopeId);
     if (!operationId || !plan?.items.some(row => row.id === reserveId)) return false;
     return save(entries.value.map(row => row !== plan ? row : {
@@ -48,5 +48,5 @@ export function useEnvelopeReserves(household, envelopes, db, demo, notify) {
       })
     }));
   }
-  return { reserves, freeEnvelope, homeReserves, saveReserves, linkPurchase };
+  return { reserves, freeEnvelope, homeReserves, saveReserves, linkReserveOperation };
 }

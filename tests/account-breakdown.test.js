@@ -1,10 +1,60 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { accountBreakdown, envelopeAccountSplits } from "../app/utils/account-breakdown.js";
+import { accountBreakdown, envelopeAccountSplits, purchaseSources } from "../app/utils/account-breakdown.js";
 
 const envelope = (name, amount) => ({ id: name, name, amount, unassigned: amount, purposes: [] });
 const totalKopecks = ({ items, group }) => items.reduce((sum, item) => sum + Math.round(item.amount * 100),
   Math.round((group?.amount || 0) * 100));
+
+test("a purchase follows the selected envelope, including when the last deposit was on another account", () => {
+  const accounts = [{ id: "card", amount: 10 }, { id: "main", amount: 100.15 }];
+  const [home, food] = [envelope("Дом", 80.15), envelope("Еда", 30)];
+  const operations = [[home, "main", 80.15], [food, "main", 20], [food, "card", 10]].map(([item, account, amount], i) =>
+    ({ id: String(i), created: String(i), type: "deposit", envelope: item.id, account, amount }));
+  const view = accountBreakdown(accounts, [home, food], operations);
+  assert.equal(purchaseSources(accounts, view, home).suggestedId, "main");
+  const split = purchaseSources(accounts, view, food);
+  assert.equal(split.suggestedId, "");
+  assert.deepEqual(split.shares.map(({ account, amount }) => [account.id, amount]), [["card", 10], ["main", 20]]);
+  assert.equal(purchaseSources(accounts, view, food, { accountId: "card" }).suggestedId, "card");
+  assert.equal(purchaseSources(accounts, view, food, { accountId: "archived" }).suggestedId, "");
+});
+
+test("unassigned history does not choose an arbitrary account or turn a group into an exact share", () => {
+  const accounts = [{ id: "first", amount: 50 }, { id: "second", amount: 50 }];
+  const home = envelope("Дом", 50);
+  const view = accountBreakdown(accounts, [home, envelope("Такси", 50)], []);
+  assert.deepEqual(purchaseSources(accounts, view, home), { shares: [], suggestedId: "" });
+  view.second.group = { amount: 35, items: [home] };
+  assert.deepEqual(purchaseSources(accounts, view, home), { shares: [], suggestedId: "second" });
+  view.first.items.push({ envelopeId: home.id, amount: 15 });
+  assert.equal(purchaseSources(accounts, view, home).suggestedId, "");
+});
+
+test("a gap before a later deposit does not erase the second card's contribution", () => {
+  const accounts = [{ id: "main", amount: 85 }, { id: "card", amount: 115 }];
+  const food = envelope("Еда", 95);
+  const operations = [
+    { id: "1", created: "1", type: "deposit", envelope: food.id, account: "main", amount: 100 },
+    { id: "2", created: "2", type: "deposit", envelope: food.id, account: "card", amount: 10 }
+  ];
+  const view = accountBreakdown(accounts, [food, envelope("Дом", 105)], operations);
+  const sources = purchaseSources(accounts, view, food);
+  assert.equal(sources.suggestedId, "");
+  assert.deepEqual(sources.shares.map(row => row.amount), [85, 10]);
+});
+
+test("a named deposit and ordinary spending use the accounts holding their respective portions", () => {
+  const accounts = [{ id: "a", amount: 20 }, { id: "b", amount: 60 }];
+  const purpose = { id: "2", name: "Ремонт", amount: 60, accountId: "b" };
+  const home = { ...envelope("Дом", 80), unassigned: 20, purposes: [purpose] };
+  const view = accountBreakdown(accounts, [home], [
+    { id: "1", created: "1", type: "deposit", envelope: home.id, account: "a", amount: 20 },
+    { id: "2", created: "2", type: "deposit", envelope: home.id, account: "b", amount: 60, purpose_name: purpose.name }
+  ]);
+  assert.equal(purchaseSources(accounts, view, home).suggestedId, "a");
+  assert.equal(purchaseSources(accounts, view, home, purpose).suggestedId, "b");
+});
 
 test("the food envelope shows the overview's exact account amounts and responds to purchases on either card", () => {
   function shares(main, card) {
@@ -51,6 +101,9 @@ test("a transfer with no envelope does not reduce the last remaining envelope", 
   ].map((op, index) => ({ ...op, id: String(index), created: String(index) }));
   const original = structuredClone({ accounts, envelopes, operations });
   const { main, cash, card, empty } = accountBreakdown(accounts, envelopes, operations);
+  const view = { main, cash, card, empty };
+  assert.equal(purchaseSources(accounts, view, envelopes[1]).suggestedId, "main");
+  assert.equal(purchaseSources(accounts, view, envelopes[3]).suggestedId, "main");
   assert.deepEqual(main.items.map(item => [item.name, item.amount]), [["Еда", 90.23], ["Поездка", 10]]);
   assert.deepEqual(main.group.items, [envelopes[3]]);
   assert.equal(main.group.amount, 5);

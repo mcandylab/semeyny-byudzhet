@@ -307,8 +307,8 @@ export function createDemoApi({ signedIn = true } = {}) {
       };
       if ((body.other_income || body.payday_actual) && body.type !== "deposit") fail("Доход можно распределить только пополнением конверта");
       const purposeName = String(body.purpose_name || "").trim().slice(0, 120);
-      if ((purposeName && body.type !== "deposit") || (body.purpose_deposit && body.type !== "purchase")) {
-        fail("Назначение можно указать при пополнении или покупке");
+      if ((purposeName && body.type !== "deposit") || (body.purpose_deposit && !["purchase", "transfer"].includes(body.type))) {
+        fail("Проверьте назначение операции");
       }
       const source = allocationSource(body.other_income, body.payday_actual, body.amount);
       const firstAccount = () => db.accounts.find(item => !item.archived) || fail("Сначала добавьте счёт");
@@ -324,7 +324,7 @@ export function createDemoApi({ signedIn = true } = {}) {
         parts.envelope = find("envelopes", body.envelope);
         parts.toEnvelope = find("envelopes", body.to_envelope);
         if (parts.toEnvelope === parts.envelope) fail("Выберите другой конверт, куда переводить");
-        checkEnvelopeDebit(parts.envelope, body.amount);
+        purpose = checkEnvelopeDebit(parts.envelope, body.amount, body.purpose_deposit);
         move(parts.envelope, -body.amount, "В конверте");
         move(parts.toEnvelope, body.amount);
       } else {

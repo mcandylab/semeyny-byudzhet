@@ -91,7 +91,7 @@ export function createFamilyBudget(api) {
   const accountOnly = computed(() => envelopeView.value.accountOnly);
   const envelopeTotal = computed(() => envelopeView.value.total);
   const grouping = useEnvelopeGroups(household, envelopes, api.demo, notify);
-  const { reserves, freeEnvelope, homeReserves, saveReserves, linkPurchase } = useEnvelopeReserves(household, envelopes, db, api.demo, notify);
+  const { reserves, freeEnvelope, homeReserves, saveReserves, linkReserveOperation } = useEnvelopeReserves(household, envelopes, db, api.demo, notify);
   const archivedEnvelopes = computed(() => allEnvelopes.value.filter(item => item.archived));
   const envelopeById = computed(() => Object.fromEntries(allEnvelopes.value.map(item => [item.id, item])));
 
@@ -575,7 +575,7 @@ export function createFamilyBudget(api) {
     else if (form.type === "transfer") Object.assign(body, { envelope: form.envelope, to_envelope: form.toEnvelope });
     else Object.assign(body, { envelope: form.envelope, account: form.account });
     if (form.type === "deposit" && form.purposeName?.trim()) body.purpose_name = form.purposeName.trim();
-    if (form.type === "purchase" && form.purposeDeposit) body.purpose_deposit = form.purposeDeposit;
+    if ((form.type === "purchase" || form.type === "transfer") && form.purposeDeposit) body.purpose_deposit = form.purposeDeposit;
     // A deposit may hand out an income or a payday that was already received.
     if (form.otherIncome) body.other_income = form.otherIncome;
     if (form.paydayActual) body.payday_actual = form.paydayActual;
@@ -588,7 +588,7 @@ export function createFamilyBudget(api) {
       if (form.free && !plan) throw inputError("Откройте остаток заново");
       if (form.reserveId) {
         const item = plan?.items.find(row => row.id === form.reserveId);
-        if (!item || plan.shortage || body.type !== "purchase" || body.amount > item.amount) {
+        if (!item || plan.shortage || !["purchase", "transfer"].includes(body.type) || body.amount > item.amount) {
           throw inputError("Проверьте остаток назначения");
         }
       } else if (plan && !body.purpose_deposit && (body.type === "purchase" || body.type === "transfer") && body.amount > plan.free) {
@@ -596,9 +596,9 @@ export function createFamilyBudget(api) {
       }
       const moved = await api.recordOperation(body);
       putMoved(moved);
-      if (form.reserveId && !linkPurchase(body.envelope, form.reserveId, moved.operation?.id)) {
-        // The purchase succeeded. Never offer to retry a completed charge.
-        warning = "Расход записан. Проверьте распределение в конверте.";
+      if (form.reserveId && !linkReserveOperation(body.envelope, form.reserveId, moved.operation?.id)) {
+        // The operation succeeded. Never offer to retry a completed charge.
+        warning = "Операция записана. Проверьте распределение в конверте.";
       }
     }, transfer ? "Не удалось перевести деньги" : "Не удалось записать операцию");
     return warning || done;

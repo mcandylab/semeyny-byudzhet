@@ -14,12 +14,12 @@ export function validReservePlan(plan) {
 }
 
 // These amounts partition existing money. Never add them to the account or
-// envelope totals. Purchases that were undone disappear from the ledger.
+// envelope totals. Operations that were undone disappear from the ledger.
 export function reserveBreakdown(envelope, plan, operations) {
   const items = plan.items.map(item => {
     const spent = item.purchases.reduce((sum, id) => {
       const op = operations.get(id);
-      return op?.type === "purchase" && op.envelope === envelope.id ? sum + op.amount : sum;
+      return (op?.type === "purchase" || op?.type === "transfer") && op.envelope === envelope.id ? sum + op.amount : sum;
     }, 0);
     return { ...item, spent: roundMoney(spent), amount: Math.max(0, roundMoney(item.amount - spent)) };
   });

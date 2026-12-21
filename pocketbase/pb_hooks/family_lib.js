@@ -269,7 +269,7 @@ const shortIn = (where) => (title, left) => `${where} «${title}» недост�
 const envelopeShort = shortIn("В конверте");
 const accountShort = shortIn("На счёте");
 
-// A named deposit earmarks part of its envelope; linked purchases spend that part.
+// Linked purchases and outgoing transfers use the named part of an envelope.
 function envelopePurposes(app, envelope) {
   const entries = app.findRecordsByFilter("operations", "envelope = {:id} && purpose_name != ''", "", 0, 0, { id: envelope.id });
   const purposes = new Map();
@@ -330,8 +330,8 @@ function recordOperation(app, auth, body) {
   const name = String(body.name || "").trim().slice(0, 200);
   const purposeName = String(body.purpose_name || "").trim().slice(0, 120);
   const purposeDeposit = String(body.purpose_deposit || "");
-  if ((purposeName && type !== "deposit") || (purposeDeposit && type !== "purchase")) {
-    throw new BadRequestError("Назначение можно указать при пополнении или покупке");
+  if ((purposeName && type !== "deposit") || (purposeDeposit && type !== "purchase" && type !== "transfer")) {
+    throw new BadRequestError("Проверьте назначение операции");
   }
   const incomeId = String(body.other_income || "");
   const paydayId = String(body.payday_actual || "");
@@ -346,6 +346,7 @@ function recordOperation(app, auth, body) {
       operation.set("payday_actual", source.payday.id);
       operation.set("payday_deposit", true);
     }
+    let purpose;
     if (type === "account_transfer") {
       parts.account = ownAccount(txApp, auth, body.account);
       parts.toAccount = ownAccount(txApp, auth, body.to_account);
@@ -356,17 +357,17 @@ function recordOperation(app, auth, body) {
       parts.envelope = ownEnvelope(txApp, auth, body.envelope);
       parts.toEnvelope = ownEnvelope(txApp, auth, body.to_envelope);
       if (parts.toEnvelope.id === parts.envelope.id) throw new BadRequestError("Выберите другой конверт, куда переводить");
-      moveEnvelopeMoney(txApp, parts.envelope, -amount);
+      purpose = moveEnvelopeMoney(txApp, parts.envelope, -amount, envelopeShort, purposeDeposit);
       moveMoney(txApp, parts.toEnvelope, amount);
     } else {
       parts.envelope = ownEnvelope(txApp, auth, body.envelope);
       parts.account = chosenAccount(txApp, auth, body.account);
       const change = type === "deposit" ? amount : -amount;
-      const purpose = moveEnvelopeMoney(txApp, parts.envelope, change, envelopeShort, purposeDeposit);
-      if (purpose) operation.set("purpose_deposit", purposeDeposit);
-      if (purpose || purposeName) operation.set("purpose_name", purpose?.name || purposeName);
+      purpose = moveEnvelopeMoney(txApp, parts.envelope, change, envelopeShort, purposeDeposit);
       moveMoney(txApp, parts.account, change, accountShort);
     }
+    if (purpose) operation.set("purpose_deposit", purposeDeposit);
+    if (purpose || purposeName) operation.set("purpose_name", purpose?.name || purposeName);
     if (parts.envelope) {
       operation.set("envelope", parts.envelope.id);
       operation.set("envelope_name", parts.envelope.getString("name"));

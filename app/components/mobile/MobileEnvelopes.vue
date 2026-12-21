@@ -35,9 +35,6 @@ const canTransfer = computed(() => budget.envelopes.length > 1 || budget.account
 
 function openEnvelope(event, item) {
   if (blocksClick(event)) return;
-  if (item.id === budget.freeEnvelope?.id && !item.plan) {
-    return emit("open", "envelope-article", { id: item.id, standalone: true });
-  }
   if (!item.articles && !item.plan) return emit("open", "operation", { envelope: item.id });
   if (collapsed.value.has(item.id)) collapsed.value.delete(item.id);
   else collapsed.value.add(item.id);
@@ -161,9 +158,13 @@ async function undo(item) {
         </button>
         <ul v-if="accountSplits[item.id]" class="m-list m-envelope-accounts" :aria-label="`Где лежат деньги конверта «${item.name}»`">
           <li v-for="{ account, amount } in accountSplits[item.id]" :key="account.id">
-            <MobileIcon :name="account.icon" :size="16" :style="{ color: account.color }" />
-            <span :title="account.label">{{ shortAccountName(account) }}</span>
-            <MobileMoney :value="amount" />
+            <button type="button" :aria-label="`Потратить из «${item.name}» со счёта «${account.label}», доступно ${fmt(amount)} ₽`"
+              @click="$emit('open', 'operation', { envelope: item.id, account: account.id })">
+              <MobileIcon :name="account.icon" :size="16" :style="{ color: account.color }" />
+              <span :title="account.label">{{ shortAccountName(account) }}</span>
+              <MobileMoney :value="amount" />
+              <MobileIcon name="chevron-right" :size="14" />
+            </button>
           </li>
         </ul>
         <div v-if="item.articles" v-show="!collapsed.has(item.id)" class="m-envelope-articles">

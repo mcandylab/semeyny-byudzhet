@@ -226,7 +226,7 @@ export function accountBreakdown(accounts, envelopes, operations) {
     const amount = kopecks(record.amount);
     switch (record.type) {
       case "account_transfer": return { amount, accountFrom: account, accountTo: accountRows.get(record.to_account) };
-      case "transfer": return { amount, purposeFrom: envelope, purposeTo: envelopeRows.get(record.to_envelope) };
+      case "transfer": return { amount, purposeFrom: purposeRows.get(record.purpose_deposit) || envelope, purposeTo: envelopeRows.get(record.to_envelope) };
       case "deposit": return { amount, accountTo: account, purposeTo: purposeRows.get(record.id) || envelope };
       case "purchase": return { amount, accountFrom: account, purposeFrom: purposeRows.get(record.purpose_deposit) || envelope, purchase: true };
     }
@@ -239,7 +239,12 @@ export function accountBreakdown(accounts, envelopes, operations) {
     if (move.purchase) debit(accountFrom, purposeFrom, amount);
     else if (accountFrom) moveParts(accountFrom, accountTo, amount);
     else if (purposeFrom) moveEnvelopeParts(purposeFrom, purposeTo, amount);
-    else if (accountTo && purposeTo) setPart(accountTo, purposeTo, (accountTo.parts.get(purposeTo) || 0) + amount);
+    else if (accountTo && purposeTo) {
+      // Incomplete history can imply a negative opening balance. Absorb that
+      // gap when replaying this deposit, before a later card adds its share.
+      const credit = Math.max(0, amount + Math.min(0, accountTo.balance, purposeTo.balance));
+      setPart(accountTo, purposeTo, (accountTo.parts.get(purposeTo) || 0) + credit);
+    }
     adjust(move, 1);
   }
 
@@ -286,12 +291,12 @@ export function accountBreakdown(accounts, envelopes, operations) {
 
 // Reverse only exact account rows. The overview's grouped and unlinked rows
 // can contain full envelope totals, not the share held on that account.
-export function envelopeAccountSplits(accounts, envelopes, breakdowns) {
+function envelopeAccountShares(accounts, envelopes, breakdowns, partId) {
   const splits = new Map();
   for (const account of accounts) {
     const amounts = new Map();
-    for (const { envelopeId, amount } of breakdowns[account.id]?.items || []) {
-      if (!envelopeId || amount <= 0) continue;
+    for (const { id, envelopeId, amount } of breakdowns[account.id]?.items || []) {
+      if (!envelopeId || amount <= 0 || (partId && id !== partId)) continue;
       amounts.set(envelopeId, (amounts.get(envelopeId) || 0) + kopecks(amount));
     }
     for (const [id, cents] of amounts) {
@@ -302,9 +307,46 @@ export function envelopeAccountSplits(accounts, envelopes, breakdowns) {
   const result = {};
   for (const envelope of envelopes) {
     const rows = splits.get(envelope.id);
-    if (rows?.length > 1 && sum(rows.map(row => kopecks(row.amount))) === kopecks(envelope.amount)) {
+    if (rows && sum(rows.map(row => kopecks(row.amount))) === kopecks(envelope.amount)) {
       result[envelope.id] = rows;
     }
   }
   return result;
+}
+
+export function envelopeAccountSplits(accounts, envelopes, breakdowns) {
+  const shares = envelopeAccountShares(accounts, envelopes, breakdowns);
+  return Object.fromEntries(Object.entries(shares).filter(([, rows]) => rows.length > 1));
+}
+
+// Only verified shares limit spending. A group in the overview suggests a
+// source, but doesn't establish how much of the envelope that account holds.
+export function purchaseSources(accounts, breakdowns, envelope, purpose) {
+  if (!envelope) return { shares: [], suggestedId: "" };
+  // A named deposit can be on a different card from the rest of the envelope.
+  // Local reserves take their money from the unassigned part.
+  const part = envelope.purposes?.find(item => item.id === purpose?.id);
+  const amount = part?.amount ?? envelope.unassigned;
+  const partShares = envelope.purposes?.length && amount > 0
+    ? envelopeAccountShares(accounts, [{ id: envelope.id, amount }], breakdowns, part?.id || envelope.id)[envelope.id]
+    : null;
+  const shares = partShares || envelopeAccountShares(accounts, [envelope], breakdowns)[envelope.id] || [];
+  if (shares.length === 1) return { shares, suggestedId: shares[0].account.id };
+  const candidates = shares.length ? shares.map(row => row.account) : accounts;
+  const linked = candidates.find(account => account.id === purpose?.accountId);
+  if (linked) return { shares, suggestedId: linked.id };
+  if (shares.length) return { shares, suggestedId: "" };
+  if (accounts.length === 1) return { shares, suggestedId: accounts[0].id };
+  let suggestedId = "";
+  for (const account of accounts) {
+    const view = breakdowns[account.id];
+    const grouped = view?.group?.items.some(item => item.id === envelope.id);
+    const rows = view?.items.filter(row => row.envelopeId === envelope.id) || [];
+    const cents = sum(rows.map(row => kopecks(row.amount)));
+    // A subtitle can refer to a larger, independent balance, such as cash.
+    if (!grouped && (!cents || cents > kopecks(envelope.amount))) continue;
+    if (suggestedId || (!grouped && cents < kopecks(envelope.amount))) return { shares, suggestedId: "" };
+    suggestedId = account.id;
+  }
+  return { shares, suggestedId };
 }

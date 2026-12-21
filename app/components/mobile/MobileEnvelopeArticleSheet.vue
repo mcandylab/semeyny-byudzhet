@@ -24,7 +24,7 @@ function operation(type, purposeDeposit) {
       <div class="m-article-balance"><span>{{ free || standalone ? 'Доступно' : 'В статье' }}</span><MobileMoney :value="amount" /></div>
       <div class="m-overview-actions m-article-actions" role="group" :aria-label="free || standalone ? 'Действия со свободным остатком' : 'Действия со статьёй'">
         <button v-for="action in actions" :key="action.type" class="m-overview-action" type="button"
-          :disabled="action.type === 'transfer' && (budget.envelopes.length < 2 || !(plan?.free ?? article.unassigned))
+          :disabled="action.type === 'transfer' && (budget.envelopes.length < 2 || !amount)
             || action.type === 'purchase' && !amount"
           @click="operation(action.type)">
           <span><MobileIcon :name="action.icon" :size="18" /></span>{{ action.label }}
