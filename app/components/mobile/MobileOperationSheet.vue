@@ -21,13 +21,13 @@ const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", ",", "0", "back"];
 const KEY_LABELS = { ",": "Запятая", back: "Стереть" };
 
 const budget = useFamilyBudget();
-const fromPurpose = Boolean(props.data?.purposeDeposit || props.data?.reserveId);
 const free = Boolean(props.data?.free);
 const fixedEnvelope = Boolean(props.data?.envelope);
 const fromAccount = Boolean(props.data?.account && !fixedEnvelope);
 const initialType = props.data?.type === "account_transfer" ? "transfer" : props.data?.type;
 const actions = fixedEnvelope ? [
   { key: "purchase", label: "Потратить" },
+  { key: "deposit", label: "Пополнить" },
   { key: "transfer", label: "Перевести" }
 ] : TYPES;
 const type = ref(TYPES.some(item => item.key === initialType) ? initialType : "purchase");
@@ -36,12 +36,23 @@ const transferBetween = ref(props.data?.type === "account_transfer" ? "accounts"
 // The operation type for the server: purchase, deposit, transfer or account_transfer.
 const kind = computed(() => (type.value === "transfer" && transferBetween.value === "accounts" ? "account_transfer" : type.value));
 const deposit = computed(() => kind.value === "deposit");
+const envelopeDeposit = computed(() => fixedEnvelope && deposit.value);
 const buying = computed(() => kind.value === "purchase");
 const transfer = computed(() => kind.value === "transfer");
 const spending = computed(() => buying.value || transfer.value);
 const accountTransfer = computed(() => kind.value === "account_transfer");
 const usesEnvelope = computed(() => !accountTransfer.value);
-const digits = ref("");
+// A deposit goes to the envelope. Never reuse a prefilled expense or its reserve.
+const fromPurpose = computed(() => spending.value && Boolean(props.data?.purposeDeposit || props.data?.reserveId));
+const enteredAmount = ref("");
+const depositAmount = ref("");
+const digits = computed({
+  get: () => envelopeDeposit.value ? depositAmount.value : enteredAmount.value,
+  set(value) {
+    if (envelopeDeposit.value) depositAmount.value = value;
+    else enteredAmount.value = value;
+  }
+});
 const name = ref("");
 const purposeName = ref("");
 const purposeDeposit = ref(props.data?.purposeDeposit || "");
@@ -71,8 +82,8 @@ const plan = computed(() => budget.reserves[envelopeId.value]);
 const available = computed(() => plan.value?.free ?? envelope.value?.unassigned ?? 0);
 const onlyPurpose = computed(() => !available.value && envelope.value?.purposes.length === 1 && !free && !props.data?.reserveId);
 const purpose = computed(() => {
-  if (props.data?.reserveId) return plan.value?.items.find(row => row.id === props.data.reserveId);
   if (!spending.value) return null;
+  if (props.data?.reserveId) return plan.value?.items.find(row => row.id === props.data.reserveId);
   if (onlyPurpose.value && !purposeDeposit.value) return envelope.value.purposes[0];
   return envelope.value?.purposes.find(item => item.id === purposeDeposit.value);
 });
@@ -86,7 +97,7 @@ const toEnvelopeId = ref("");
 const toEnvelope = computed(() => (toEnvelopeId.value !== envelopeId.value ? budget.envelopeById[toEnvelopeId.value] : null));
 const targets = computed(() => envelopeOptions.value.filter(item => item.id !== envelopeId.value));
 // Keep deposits and account transfers independent of the purchase source.
-const defaultAccountId = ref(fixedEnvelope && !deposit.value ? "" : initialAccount());
+const defaultAccountId = ref(fixedEnvelope ? props.data?.account || "" : initialAccount());
 const sources = computed(() => purchaseSources(budget.accounts, budget.accountBreakdowns, envelope.value, purpose.value));
 const pickedAccountId = ref("");
 const changingAccount = ref(false);
@@ -96,6 +107,7 @@ watch([envelopeId, purposeDeposit], () => {
 });
 const accountId = computed({
   get() {
+    if (envelopeDeposit.value) return defaultAccountId.value || sources.value.suggestedId;
     if (!buying.value) return defaultAccountId.value;
     const selected = pickedAccountId.value || props.data?.account;
     if (selected && (fromAccount || !sources.value.shares.length || sources.value.shares.some(row => row.account.id === selected))) {
@@ -134,14 +146,14 @@ const suggestions = computed(() => {
 });
 
 function reset() {
-  if (fromPurpose && purpose.value) name.value = purpose.value.name;
+  if (fromPurpose.value && purpose.value) name.value = purpose.value.name;
   else if (fixedEnvelope) name.value = buying.value ? "" : DEFAULTS[kind.value][0];
   else name.value = suggestions.value[0] || "";
-  days.value = buying.value && !fromPurpose ? 1 : 0;
+  days.value = buying.value && !fromPurpose.value ? 1 : 0;
 }
 reset();
 watch(kind, reset);
-if (fromPurpose && purpose.value) {
+if (fromPurpose.value && purpose.value) {
   digits.value = String(purpose.value.amount).replace(".", ",");
 }
 
@@ -155,13 +167,13 @@ const typedAmount = computed(() => {
 const envelopeLimit = computed(() => purpose.value?.amount ?? available.value);
 const sheetTitle = computed(() => {
   if (free) return "Свободный остаток";
-  if (fromPurpose && purpose.value) return purpose.value.name;
+  if (fromPurpose.value && purpose.value) return purpose.value.name;
   return fixedEnvelope && envelope.value ? envelope.value.name : "Новая операция";
 });
 const balanceLabel = computed(() => {
   if (!fixedEnvelope) return "";
-  if (fromPurpose || free) return `${envelope.value?.name} · ${fmt(envelopeLimit.value)} ₽`;
-  if (purpose.value || plan.value) return `Доступно ${fmt(envelopeLimit.value)} ₽`;
+  if (fromPurpose.value || free) return `${envelope.value?.name} · ${fmt(envelopeLimit.value)} ₽`;
+  if (spending.value && (purpose.value || plan.value)) return `Доступно ${fmt(envelopeLimit.value)} ₽`;
   return `В конверте ${fmt(envelope.value?.amount || 0)} ₽`;
 });
 const envelopeShort = computed(() => spending.value && envelope.value && amount.value > envelopeLimit.value);
@@ -188,7 +200,8 @@ const shortageText = computed(() => {
   return "";
 });
 const ready = computed(() => {
-  if ((free && !plan.value) || (fromPurpose && !purpose.value) || (props.data?.reserveId && plan.value?.shortage)) return false;
+  if (free && !plan.value) return false;
+  if (fromPurpose.value && (!purpose.value || (props.data?.reserveId && plan.value?.shortage))) return false;
   if (accountTransfer.value) return Boolean(account.value && toAccount.value);
   if (spending.value && purposeDeposit.value && !purpose.value) return false;
   if (transfer.value) return Boolean(envelope.value && toEnvelope.value);
@@ -199,8 +212,8 @@ const submitLabel = computed(() => {
   if (busy.value) return transfer.value || accountTransfer.value ? "Перевожу…" : "Записываю…";
   if (accountTransfer.value) return toAccount.value ? "Перевести" : "Выберите, куда перевести";
   if (transfer.value) return toEnvelope.value ? "Перевести" : "Выберите, куда перевести";
-  if (deposit.value) return free || props.data?.standalone ? "Пополнить остаток" : props.data?.article ? "Пополнить статью" : "Пополнить конверт";
   if (!account.value) return "Выберите счёт";
+  if (deposit.value) return free || props.data?.standalone ? "Пополнить остаток" : props.data?.article ? "Пополнить статью" : "Пополнить конверт";
   return fixedEnvelope ? "Записать расход" : "Записать покупку";
 });
 
@@ -230,7 +243,7 @@ async function submit() {
   const done = await budget.recordOperation({
     type: operationKind, envelope: envelopeId.value, toEnvelope: toEnvelopeId.value, account: accountId.value, toAccount: toAccountId.value,
     name: name.value, amount: amount.value, days: days.value, date: date.value || todayKey(),
-    free, reserveId: props.data?.reserveId,
+    free, reserveId: spending.value ? props.data?.reserveId : undefined,
     purposeName: purposeName.value, purposeDeposit: props.data?.reserveId ? undefined : purpose.value?.id
   });
   busy.value = false;
@@ -248,8 +261,8 @@ async function submit() {
 </script>
 
 <template>
-  <MobileSheet :title="sheetTitle" :eyebrow="balanceLabel" tall @close="$emit('close')">
-    <div v-if="!fixedEnvelope || !deposit" class="m-segment">
+  <MobileSheet :title="sheetTitle" :eyebrow="balanceLabel" :class="{ 'm-envelope-deposit': envelopeDeposit }" tall @close="$emit('close')">
+    <div class="m-segment" :class="{ 'm-segment--envelope': fixedEnvelope }">
       <button v-for="item in actions" :key="item.key" type="button" :disabled="busy" :class="{ on: type === item.key }" :aria-pressed="type === item.key" @click="type = item.key">{{ item.label }}</button>
     </div>
     <div v-if="type === 'transfer' && !fixedEnvelope" class="m-segment m-segment--sm" role="radiogroup" aria-label="Что переводим">
@@ -318,9 +331,9 @@ async function submit() {
         :options="sourceOptions"
         :disabled="busy"
       />
-      <div v-else-if="buying && account" class="m-operation-source">
+      <div v-else-if="(buying || envelopeDeposit) && account" class="m-operation-source">
         <MobileIcon :name="account.icon" :size="18" :style="{ color: account.color }" />
-        <span>{{ account.label }}<template v-if="sources.shares.length > 1"> · <MobileMoney :value="accountLimit" /></template></span>
+        <span>{{ account.label }}<template v-if="buying && sources.shares.length > 1"> · <MobileMoney :value="accountLimit" /></template></span>
         <button v-if="sourceOptions.length > 1" type="button" :disabled="busy" @click="changingAccount = true">Сменить</button>
       </div>
       <MobileDestinationPicker

@@ -232,6 +232,9 @@ async function undo(item) {
           </ul>
           <template v-if="item.plan">
             <p v-if="item.plan.shortage" class="m-hint m-hint--warn">На назначения не хватает <MobileMoney :value="item.plan.shortage" /></p>
+            <button type="button" class="m-text-btn" @click="$emit('open', 'operation', { type: 'deposit', envelope: item.id })">
+              <MobileIcon name="plus" :size="16" />Пополнить конверт
+            </button>
             <button type="button" class="m-text-btn" @click="$emit('open', 'envelope-reserves', { id: item.id })">
               <MobileIcon name="edit" :size="16" />Изменить назначения
             </button>

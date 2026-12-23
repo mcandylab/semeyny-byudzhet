@@ -460,6 +460,7 @@ html.m-gallery-html body { background: #ebebeb; }
   font-size: 14px; font-weight: 600; text-align: center; transition: background .2s, color .2s;
 }
 .m-segment button.on { color: #fff; background: var(--m-purple); }
+.m-segment--envelope button { padding-inline: 3px; font-size: clamp(12px, 3.6vw, 14px); }
 .m-segment--sm button { min-height: 38px; font-size: 13px; }
 .m-segment + .m-segment--sm { margin-top: -8px; }
 
@@ -943,6 +944,35 @@ html.m-gallery-html body { background: #ebebeb; }
 .m-chip-input:focus { border-color: var(--m-purple); }
 .m-sheet--tall .m-sheet-body { gap: 14px; }
 .m-sheet--tall .m-key { height: 50px; }
+
+.m-envelope-deposit { container: envelope-deposit / size; }
+@container envelope-deposit (max-height: 865px) {
+  .m-envelope-deposit .m-sheet-body { gap: 9px; padding-block: 8px; }
+  .m-envelope-deposit .m-amount { padding: 0; font-size: 44px; }
+  .m-envelope-deposit .m-field { gap: 4px; }
+  .m-envelope-deposit .m-input { min-height: 44px; }
+  .m-envelope-deposit .m-key { height: 46px; }
+}
+@container envelope-deposit (max-height: 770px) {
+  .m-envelope-deposit .m-sheet-body {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: start; align-items: center;
+  }
+  .m-envelope-deposit .m-sheet-body > * { grid-column: 1 / -1; }
+  .m-envelope-deposit .m-sheet-body > .m-suggest { grid-area: 3 / 1; margin: 0; padding: 0; }
+  .m-envelope-deposit .m-suggest .m-chip-input { width: 100%; min-height: 42px; }
+  .m-envelope-deposit .m-suggest button { display: none; }
+  .m-envelope-deposit .m-sheet-body > .m-inline { grid-area: 3 / 2; }
+}
+@container envelope-deposit (max-height: 700px) {
+  .m-envelope-deposit .m-sheet-head { padding-block: 4px 0; }
+  .m-envelope-deposit .m-sheet-body { gap: 6px; padding-block: 4px; }
+  .m-envelope-deposit .m-sheet-foot { padding-block: 8px max(10px, env(safe-area-inset-bottom)); }
+  .m-envelope-deposit .m-btn { min-height: 48px; }
+  .m-envelope-deposit .m-segment button { min-height: 38px; }
+  .m-envelope-deposit .m-amount { font-size: 38px; }
+  .m-envelope-deposit .m-keypad { gap: 5px; }
+  .m-envelope-deposit .m-key { height: 42px; }
+}
 
 .m-segment--theme button { min-height: 42px; font-size: 13.5px; font-weight: 700; }
 
