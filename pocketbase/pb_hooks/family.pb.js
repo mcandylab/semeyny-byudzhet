@@ -4,16 +4,22 @@
 // plus console commands for the master account, invites and data transfer.
 
 // On the public domain (FAMILY_PUBLIC_HOST, set in deploy/k8s) the admin UI and superuser
-// sign-in are hidden: the admin opens them through kubectl port-forward instead. Plain HTTP
+// sign-in are hidden: the admin opens them through kubectl port-forward instead. On nodbox
+// every address is public, so FAMILY_HIDE_ADMIN=1 hides them whatever the host is. Plain HTTP
 // from the ingress is sent to HTTPS; the ingress answers ACME challenges before this point.
 routerUse((e) => {
   const publicHost = $os.getenv("FAMILY_PUBLIC_HOST");
-  if (!publicHost || e.request.host !== publicHost) return e.next();
+  const onPublicHost = publicHost && e.request.host === publicHost;
+  if (!onPublicHost && $os.getenv("FAMILY_HIDE_ADMIN") !== "1") return e.next();
   const path = e.request.url.path;
-  if (path === "/_" || path.startsWith("/_/") || path.startsWith("/api/collections/_superusers/")) {
+  // PocketBase also finds a collection by its id and by its name in any letter case.
+  const collection = (path.match(/^\/api\/collections\/([^/]+)/) || [])[1];
+  const superusers = collection
+    && (collection.toLowerCase() === "_superusers" || collection === e.app.findCachedCollectionByNameOrId("_superusers").id);
+  if (path === "/_" || path.startsWith("/_/") || superusers) {
     throw new NotFoundError();
   }
-  if (e.request.header.get("X-Forwarded-Proto") === "http") {
+  if (onPublicHost && e.request.header.get("X-Forwarded-Proto") === "http") {
     return e.redirect(301, `https://${publicHost}${e.request.url.requestURI()}`);
   }
   return e.next();

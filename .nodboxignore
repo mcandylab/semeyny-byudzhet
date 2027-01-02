@@ -1,0 +1,8 @@
+# On top of .gitignore: what the image is not built from, so it never leaves this machine.
+.claude
+.env.example
+deploy/k8s
+pocketbase/pocketbase
+pocketbase/pb_data
+pocketbase/import
+tests
